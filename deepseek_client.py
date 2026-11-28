@@ -134,14 +134,20 @@ def _chat(api_key: str, system: str, user, model: str,
 
 def interpret_description(api_key: str, description: str, image_b64: str = "",
                           model: str = DEFAULT_MODEL,
-                          timeout: float = 60.0, base_url: str = "") -> str:
+                          timeout: float = 60.0, base_url: str = "",
+                          criteria: str = "") -> str:
     """第一步：让 AI 用自己的语言整理用户条件（纯文本，供用户修改确认）。"""
     if image_b64:
         model = VISION_MODEL
         if not description.strip():
             description = "请分析这张K线截图，整理出图中所示形态的选股条件。"
+    text = description
+    criteria = (criteria or "").strip()
+    if criteria:
+        text += ("\n\n另外，我还希望满足以下个人选图标准（作为附加条件一并整理；"
+                 "无法量化的请保留原话）：\n" + criteria)
     text = _chat(api_key, INTERPRET_PROMPT,
-                 _user_content(description, image_b64), model, timeout,
+                 _user_content(text, image_b64), model, timeout,
                  json_mode=False, base_url=base_url)
     text = text.strip()
     if not text:
@@ -151,13 +157,18 @@ def interpret_description(api_key: str, description: str, image_b64: str = "",
 
 def generate_pattern(api_key: str, description: str, confirmed: str = "",
                      image_b64: str = "", model: str = DEFAULT_MODEL,
-                     timeout: float = 60.0, base_url: str = "") -> dict:
+                     timeout: float = 60.0, base_url: str = "",
+                     criteria: str = "") -> dict:
     """第二步：把（用户确认后的）条件转换成 DSL dict。失败抛 RuntimeError。"""
     if image_b64:
         model = VISION_MODEL
     user = description or "请根据截图中的K线形态生成条件。"
     if confirmed.strip():
         user += "\n\n用户已确认的条件整理（以此为准）：\n" + confirmed.strip()
+    criteria = (criteria or "").strip()
+    if criteria:
+        user += ("\n\n用户的个人选图标准（附加约束，能用量化字段表达的请一并转成规则；"
+                 "无法表达的忽略，不要输出说明文字）：\n" + criteria)
     try:
         content = _chat(api_key, SYSTEM_PROMPT,
                         _user_content(user, image_b64), model, timeout,

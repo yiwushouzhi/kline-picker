@@ -510,6 +510,42 @@ class AiConfigDialog(QDialog):
         }
 
 
+class PickCriteriaDialog(QDialog):
+    """选图标准：记录更进一步的个人选图要求，AI 梳理条件时一并参考。"""
+
+    def __init__(self, text: str, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("选图标准")
+        self.resize(560, 400)
+        v = QVBoxLayout(self)
+        tip = QLabel("记录你更进一步的个人选图要求，AI 梳理条件、生成公式时会一并参考。"
+                     "例如股票池偏好、市值或行业限制、必须回避的形态等。")
+        tip.setWordWrap(True)
+        v.addWidget(tip)
+        self.ed = QPlainTextEdit()
+        self.ed.setPlainText(text)
+        self.ed.setPlaceholderText(
+            "示例：\n"
+            "• 只做主板，排除 ST、退市风险、次新股\n"
+            "• 流通市值 50–500 亿\n"
+            "• 近 20 日涨幅超过 30% 的不选\n"
+            "• 优先放量突破、回踩不破 5 日线")
+        v.addWidget(self.ed, stretch=1)
+        hb = QHBoxLayout()
+        hb.addStretch(1)
+        btn_cancel = QPushButton("取消")
+        btn_cancel.clicked.connect(self.reject)
+        btn_ok = QPushButton("保存")
+        btn_ok.setDefault(True)
+        btn_ok.clicked.connect(self.accept)
+        hb.addWidget(btn_cancel)
+        hb.addWidget(btn_ok)
+        v.addLayout(hb)
+
+    def text_value(self) -> str:
+        return self.ed.toPlainText().strip()
+
+
 class DeepSeekThread(QThread):
     """mode: interpret=梳理条件(纯文本) / generate=生成公式(JSON)。"""
     done = Signal(dict)
@@ -519,20 +555,22 @@ class DeepSeekThread(QThread):
     def __init__(self, api_key: str, desc: str, mode: str = "interpret",
                  confirmed: str = "", image_b64: str = "",
                  bad: str = "", error: str = "", base_url: str = "",
-                 model: str = "", parent=None):
+                 model: str = "", criteria: str = "", parent=None):
         super().__init__(parent)
         self._key, self._desc = api_key, desc
         self._mode, self._confirmed = mode, confirmed
         self._image_b64 = image_b64
         self._bad, self._error = bad, error
         self._base_url, self._model = base_url, model
+        self._criteria = criteria
 
     def run(self):
         try:
             if self._mode == "interpret":
                 self.done_text.emit(interpret_description(
                     self._key, self._desc, self._image_b64,
-                    model=self._model, base_url=self._base_url))
+                    model=self._model, base_url=self._base_url,
+                    criteria=self._criteria))
             elif self._mode == "fix":
                 self.done.emit(fix_pattern(
                     self._key, self._desc, self._bad, self._error,
@@ -540,7 +578,8 @@ class DeepSeekThread(QThread):
             else:
                 self.done.emit(generate_pattern(
                     self._key, self._desc, self._confirmed, self._image_b64,
-                    model=self._model, base_url=self._base_url))
+                    model=self._model, base_url=self._base_url,
+                    criteria=self._criteria))
         except Exception as e:  # noqa: BLE001
             self.failed.emit(str(e))
 
@@ -756,6 +795,9 @@ class MainWindow(QMainWindow):
         mdata.addAction("导出数据…", self._export_data)
         mdata.addAction("导入数据…", self._import_data)
 
+        mai = self.menuBar().addMenu("AI")
+        mai.addAction("AI 设置…", self.on_ai_config)
+
     def _sync_appearance(self):
         name = str(self.settings.value("ui_theme", DEFAULT_THEME))
         if name in self._theme_acts:
@@ -877,9 +919,10 @@ class MainWindow(QMainWindow):
         self.btn_confirm = QPushButton("② 确认并生成公式")
         self.btn_confirm.setEnabled(False)
         self.btn_confirm.clicked.connect(self.on_generate)
-        btn_key = QPushButton("AI 设置")
-        btn_key.setToolTip("选择 AI 服务商、接口地址、模型和 API Key")
-        btn_key.clicked.connect(self.on_ai_config)
+        btn_key = QPushButton("选图标准")
+        btn_key.setToolTip("记录更进一步的个人选图要求，AI 梳理条件时一并参考")
+        btn_key.clicked.connect(self.on_pick_criteria)
+        self.btn_crit = btn_key
         row.addWidget(self.btn_gen)
         row.addWidget(self.btn_confirm)
         row.addWidget(btn_key)
@@ -887,6 +930,7 @@ class MainWindow(QMainWindow):
         grp_ai._restore = lambda: self.w_img.setVisible(bool(self._image_b64))
         grp_ai.set_folded(bool(int(self.settings.value("fold_ai", 0))))
         lay.addWidget(grp_ai)
+        self._update_crit_hint()
 
         grp_dsl = FoldGroup("筛选条件（JSON，可手工编辑）",
                             self.settings, "fold_dsl")
@@ -1771,6 +1815,29 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"AI 设置已保存：{conf['provider']} / {conf['model']}")
 
+    def on_pick_criteria(self):
+        dlg = PickCriteriaDialog(
+            str(self.settings.value("pick_criteria", "")), self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        text = dlg.text_value()
+        self.settings.setValue("pick_criteria", text)
+        self._update_crit_hint()
+        if text:
+            self.statusBar().showMessage(
+                f"选图标准已保存（{len(text)} 字），AI 梳理条件时会一并参考")
+        else:
+            self.statusBar().showMessage("选图标准已清空")
+
+    def _update_crit_hint(self):
+        """按钮提示里显示已记录多少字，未记录时显示用法。"""
+        n = len(str(self.settings.value("pick_criteria", "")).strip())
+        if n:
+            self.btn_crit.setToolTip(f"已记录 {n} 字个人选图要求，点击修改")
+        else:
+            self.btn_crit.setToolTip(
+                "记录更进一步的个人选图要求，AI 梳理条件时一并参考")
+
     def _attach_image(self, qimg):
         if qimg.isNull():
             return
@@ -1797,9 +1864,12 @@ class MainWindow(QMainWindow):
         conf = self._ai_conf()
         if not conf["key"]:
             QMessageBox.information(
-                self, "提示", "请先点击「AI 设置」填写 API Key")
+                self, "提示", "请先在菜单「AI → AI 设置」里填写 API Key")
             return "", {}
         return desc, conf
+
+    def _pick_criteria(self) -> str:
+        return str(self.settings.value("pick_criteria", "")).strip()
 
     def on_interpret(self):
         desc, conf = self._check_desc_key()
@@ -1809,7 +1879,8 @@ class MainWindow(QMainWindow):
         self.btn_gen.setText("梳理中…")
         self._ds_thread = DeepSeekThread(
             conf["key"], desc, "interpret", image_b64=self._image_b64,
-            base_url=conf["base_url"], model=conf["model"], parent=self)
+            base_url=conf["base_url"], model=conf["model"],
+            criteria=self._pick_criteria(), parent=self)
         self._ds_thread.done_text.connect(self._on_interpret_done)
         self._ds_thread.failed.connect(self._on_gen_failed)
         self._ds_thread.start()
@@ -1831,7 +1902,7 @@ class MainWindow(QMainWindow):
         self._ds_thread = DeepSeekThread(
             conf["key"], desc, "generate", confirmed,
             image_b64=self._image_b64, base_url=conf["base_url"],
-            model=conf["model"], parent=self)
+            model=conf["model"], criteria=self._pick_criteria(), parent=self)
         self._ds_thread.done.connect(self._on_gen_done)
         self._ds_thread.failed.connect(self._on_gen_failed)
         self._ds_thread.start()
@@ -1881,7 +1952,7 @@ class MainWindow(QMainWindow):
         conf = self._ai_conf()
         if not conf["key"]:
             QMessageBox.information(
-                self, "提示", "请先点击「AI 设置」填写 API Key")
+                self, "提示", "请先在菜单「AI → AI 设置」里填写 API Key")
             return
         self.btn_scan.setEnabled(False)
         self.statusBar().showMessage("AI 纠错中…")
