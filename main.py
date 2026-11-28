@@ -899,9 +899,11 @@ class MainWindow(QMainWindow):
         mdata.addAction("导出数据…", self._export_data)
         mdata.addAction("导入数据…", self._import_data)
 
+        mcrit = self.menuBar().addMenu("选图标准")
+        mcrit.addAction("选图标准…", self.on_pick_criteria)
+
         mai = self.menuBar().addMenu("AI")
         mai.addAction("AI 设置…", self.on_ai_config)
-        mai.addAction("选图标准…", self.on_pick_criteria)
 
     def _sync_appearance(self):
         name = str(self.settings.value("ui_theme", DEFAULT_THEME))
