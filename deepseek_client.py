@@ -134,20 +134,14 @@ def _chat(api_key: str, system: str, user, model: str,
 
 def interpret_description(api_key: str, description: str, image_b64: str = "",
                           model: str = DEFAULT_MODEL,
-                          timeout: float = 60.0, base_url: str = "",
-                          criteria: str = "") -> str:
+                          timeout: float = 60.0, base_url: str = "") -> str:
     """第一步：让 AI 用自己的语言整理用户条件（纯文本，供用户修改确认）。"""
     if image_b64:
         model = VISION_MODEL
         if not description.strip():
             description = "请分析这张K线截图，整理出图中所示形态的选股条件。"
-    text = description
-    criteria = (criteria or "").strip()
-    if criteria:
-        text += ("\n\n另外，我还希望满足以下个人选图标准（作为附加条件一并整理；"
-                 "无法量化的请保留原话）：\n" + criteria)
     text = _chat(api_key, INTERPRET_PROMPT,
-                 _user_content(text, image_b64), model, timeout,
+                 _user_content(description, image_b64), model, timeout,
                  json_mode=False, base_url=base_url)
     text = text.strip()
     if not text:

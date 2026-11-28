@@ -511,39 +511,144 @@ class AiConfigDialog(QDialog):
 
 
 class PickCriteriaDialog(QDialog):
-    """选图标准：记录更进一步的个人选图要求，AI 梳理条件时一并参考。"""
+    """选图标准：用命名标签保存多套个人选图要求，生成公式时参考当前标签。"""
 
-    def __init__(self, text: str, parent=None):
+    def __init__(self, tags: dict[str, str], current: str, parent=None):
         super().__init__(parent)
         self.setWindowTitle("选图标准")
-        self.resize(560, 400)
+        self.resize(680, 440)
+        self._tags = dict(tags)
+        self._cur = current if current in self._tags else next(
+            iter(self._tags), "")
+        self._btns: list[QPushButton] = []
+
         v = QVBoxLayout(self)
-        tip = QLabel("记录你更进一步的个人选图要求，AI 梳理条件、生成公式时会一并参考。"
-                     "例如股票池偏好、市值或行业限制、必须回避的形态等。")
+        tip = QLabel("记录个人选图要求，点「② 确认并生成公式」时会参考当前选中的标签；"
+                     "不同风格可以分标签保存。")
         tip.setWordWrap(True)
         v.addWidget(tip)
+
+        body = QHBoxLayout()
+        left = QVBoxLayout()
+        left.setSpacing(6)
+        left.addWidget(QLabel("标签"))
+        self._tag_row = QVBoxLayout()
+        self._tag_row.setContentsMargins(0, 0, 0, 0)
+        self._tag_row.setSpacing(4)
+        self._tag_host = QWidget()
+        self._tag_host.setLayout(self._tag_row)
+        sc = QScrollArea()
+        sc.setWidgetResizable(True)
+        sc.setFixedWidth(150)
+        sc.setFrameShape(QFrame.NoFrame)
+        sc.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        sc.setWidget(self._tag_host)
+        left.addWidget(sc, 1)
+        btn_new = QPushButton("新建标签")
+        btn_new.clicked.connect(self._new_tag)
+        left.addWidget(btn_new)
+        body.addLayout(left)
+
+        right = QVBoxLayout()
+        right.setSpacing(4)
+        self.lb_name = QLabel("")
+        self.lb_name.setObjectName("note_title")
+        right.addWidget(self.lb_name)
         self.ed = QPlainTextEdit()
-        self.ed.setPlainText(text)
         self.ed.setPlaceholderText(
             "示例：\n"
             "• 只做主板，排除 ST、退市风险、次新股\n"
             "• 流通市值 50–500 亿\n"
             "• 近 20 日涨幅超过 30% 的不选\n"
             "• 优先放量突破、回踩不破 5 日线")
-        v.addWidget(self.ed, stretch=1)
+        right.addWidget(self.ed, 1)
+        body.addLayout(right, 1)
+        v.addLayout(body, 1)
+
         hb = QHBoxLayout()
+        self.btn_del = QPushButton("删除标签")
+        self.btn_del.clicked.connect(self._del_tag)
+        hb.addWidget(self.btn_del)
         hb.addStretch(1)
         btn_cancel = QPushButton("取消")
         btn_cancel.clicked.connect(self.reject)
         btn_ok = QPushButton("保存")
         btn_ok.setDefault(True)
-        btn_ok.clicked.connect(self.accept)
+        btn_ok.clicked.connect(self._on_ok)
         hb.addWidget(btn_cancel)
         hb.addWidget(btn_ok)
         v.addLayout(hb)
 
-    def text_value(self) -> str:
-        return self.ed.toPlainText().strip()
+        self.ed.setPlainText(self._tags.get(self._cur, ""))
+        self._refresh_tags()
+
+    def _collect(self):
+        if self._cur:
+            self._tags[self._cur] = self.ed.toPlainText().strip()
+
+    def _refresh_tags(self):
+        while self._tag_row.count():
+            item = self._tag_row.takeAt(0)
+            old = item.widget()
+            if old is not None:
+                old.setParent(None)
+                old.deleteLater()
+        self._btns.clear()
+        for name in self._tags:
+            b = QPushButton(name)
+            b.setObjectName("note_tag")
+            b.setCheckable(True)
+            b.setChecked(name == self._cur)
+            b.setToolTip("切换到此标签")
+            b.clicked.connect(lambda _=False, n=name: self._switch(n))
+            self._tag_row.addWidget(b)
+            self._btns.append(b)
+        self._tag_row.addStretch(1)
+        has = bool(self._tags)
+        self.ed.setEnabled(has)
+        self.btn_del.setEnabled(has)
+        self.lb_name.setText(self._cur or "未选择标签（先新建一个）")
+
+    def _switch(self, name: str):
+        self._collect()
+        self._cur = name
+        self.ed.setPlainText(self._tags.get(name, ""))
+        self._refresh_tags()
+
+    def _new_tag(self):
+        self._collect()
+        name, ok = QInputDialog.getText(self, "新建标签", "标签名称：")
+        name = name.strip()
+        if not ok or not name:
+            return
+        if name in self._tags:
+            QMessageBox.information(self, "提示", "已有同名标签")
+            return
+        self._tags[name] = ""
+        self._cur = name
+        self.ed.clear()
+        self._refresh_tags()
+        self.ed.setFocus()
+
+    def _del_tag(self):
+        if not self._cur:
+            return
+        if QMessageBox.question(
+                self, "删除标签", f"确定删除「{self._cur}」？") != QMessageBox.Yes:
+            return
+        self._tags.pop(self._cur, None)
+        self._cur = next(iter(self._tags), "")
+        self.ed.setPlainText(self._tags.get(self._cur, ""))
+        self._refresh_tags()
+
+    def _on_ok(self):
+        self._collect()
+        if self._cur not in self._tags:
+            self._cur = next(iter(self._tags), "")
+        self.accept()
+
+    def result_tags(self) -> tuple[dict[str, str], str]:
+        return self._tags, self._cur
 
 
 class DeepSeekThread(QThread):
@@ -569,8 +674,7 @@ class DeepSeekThread(QThread):
             if self._mode == "interpret":
                 self.done_text.emit(interpret_description(
                     self._key, self._desc, self._image_b64,
-                    model=self._model, base_url=self._base_url,
-                    criteria=self._criteria))
+                    model=self._model, base_url=self._base_url))
             elif self._mode == "fix":
                 self.done.emit(fix_pattern(
                     self._key, self._desc, self._bad, self._error,
@@ -797,6 +901,7 @@ class MainWindow(QMainWindow):
 
         mai = self.menuBar().addMenu("AI")
         mai.addAction("AI 设置…", self.on_ai_config)
+        mai.addAction("选图标准…", self.on_pick_criteria)
 
     def _sync_appearance(self):
         name = str(self.settings.value("ui_theme", DEFAULT_THEME))
@@ -919,18 +1024,12 @@ class MainWindow(QMainWindow):
         self.btn_confirm = QPushButton("② 确认并生成公式")
         self.btn_confirm.setEnabled(False)
         self.btn_confirm.clicked.connect(self.on_generate)
-        btn_key = QPushButton("选图标准")
-        btn_key.setToolTip("记录更进一步的个人选图要求，AI 梳理条件时一并参考")
-        btn_key.clicked.connect(self.on_pick_criteria)
-        self.btn_crit = btn_key
         row.addWidget(self.btn_gen)
         row.addWidget(self.btn_confirm)
-        row.addWidget(btn_key)
         v.addLayout(row)
         grp_ai._restore = lambda: self.w_img.setVisible(bool(self._image_b64))
         grp_ai.set_folded(bool(int(self.settings.value("fold_ai", 0))))
         lay.addWidget(grp_ai)
-        self._update_crit_hint()
 
         grp_dsl = FoldGroup("筛选条件（JSON，可手工编辑）",
                             self.settings, "fold_dsl")
@@ -1815,28 +1914,34 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(
             f"AI 设置已保存：{conf['provider']} / {conf['model']}")
 
+    def _load_criteria_tags(self) -> dict[str, str]:
+        """读取选图标准标签；兼容早期只存一条文本的配置。"""
+        raw = str(self.settings.value("pick_criteria_tags", "") or "")
+        if raw:
+            try:
+                data = json.loads(raw)
+                if isinstance(data, dict):
+                    return {str(k): str(v) for k, v in data.items()}
+            except json.JSONDecodeError:
+                pass
+        old = str(self.settings.value("pick_criteria", "")).strip()
+        return {"默认": old} if old else {}
+
     def on_pick_criteria(self):
-        dlg = PickCriteriaDialog(
-            str(self.settings.value("pick_criteria", "")), self)
+        tags = self._load_criteria_tags()
+        cur = str(self.settings.value("pick_criteria_current", "") or "")
+        dlg = PickCriteriaDialog(tags, cur, self)
         if dlg.exec() != QDialog.Accepted:
             return
-        text = dlg.text_value()
-        self.settings.setValue("pick_criteria", text)
-        self._update_crit_hint()
-        if text:
+        tags, cur = dlg.result_tags()
+        self.settings.setValue(
+            "pick_criteria_tags", json.dumps(tags, ensure_ascii=False))
+        self.settings.setValue("pick_criteria_current", cur)
+        if tags:
             self.statusBar().showMessage(
-                f"选图标准已保存（{len(text)} 字），AI 梳理条件时会一并参考")
+                f"选图标准已保存：{len(tags)} 个标签，当前「{cur or '无'}」")
         else:
             self.statusBar().showMessage("选图标准已清空")
-
-    def _update_crit_hint(self):
-        """按钮提示里显示已记录多少字，未记录时显示用法。"""
-        n = len(str(self.settings.value("pick_criteria", "")).strip())
-        if n:
-            self.btn_crit.setToolTip(f"已记录 {n} 字个人选图要求，点击修改")
-        else:
-            self.btn_crit.setToolTip(
-                "记录更进一步的个人选图要求，AI 梳理条件时一并参考")
 
     def _attach_image(self, qimg):
         if qimg.isNull():
@@ -1869,7 +1974,12 @@ class MainWindow(QMainWindow):
         return desc, conf
 
     def _pick_criteria(self) -> str:
-        return str(self.settings.value("pick_criteria", "")).strip()
+        """当前选中的选图标准标签内容；只在生成公式时使用。"""
+        tags = self._load_criteria_tags()
+        cur = str(self.settings.value("pick_criteria_current", "") or "")
+        if cur in tags:
+            return tags[cur].strip()
+        return next(iter(tags.values()), "").strip()
 
     def on_interpret(self):
         desc, conf = self._check_desc_key()
@@ -1879,8 +1989,7 @@ class MainWindow(QMainWindow):
         self.btn_gen.setText("梳理中…")
         self._ds_thread = DeepSeekThread(
             conf["key"], desc, "interpret", image_b64=self._image_b64,
-            base_url=conf["base_url"], model=conf["model"],
-            criteria=self._pick_criteria(), parent=self)
+            base_url=conf["base_url"], model=conf["model"], parent=self)
         self._ds_thread.done_text.connect(self._on_interpret_done)
         self._ds_thread.failed.connect(self._on_gen_failed)
         self._ds_thread.start()
