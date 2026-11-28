@@ -523,10 +523,16 @@ class PickCriteriaDialog(QDialog):
         self._btns: list[QPushButton] = []
 
         v = QVBoxLayout(self)
+        head = QHBoxLayout()
         tip = QLabel("记录个人选图要求，点「② 确认并生成公式」时会参考当前选中的标签；"
                      "不同风格可以分标签保存。")
         tip.setWordWrap(True)
-        v.addWidget(tip)
+        head.addWidget(tip, 1)
+        self.cb_top = QCheckBox("置顶")
+        self.cb_top.setToolTip("勾选后窗口始终在最前，且不影响主界面操作")
+        self.cb_top.toggled.connect(self._toggle_stay_on_top)
+        head.addWidget(self.cb_top, 0)
+        v.addLayout(head)
 
         body = QHBoxLayout()
         left = QVBoxLayout()
@@ -649,6 +655,10 @@ class PickCriteriaDialog(QDialog):
 
     def result_tags(self) -> tuple[dict[str, str], str]:
         return self._tags, self._cur
+
+    def _toggle_stay_on_top(self, on: bool):
+        self.setWindowFlag(Qt.WindowStaysOnTopHint, on)
+        self.show()
 
 
 class DeepSeekThread(QThread):
@@ -776,6 +786,7 @@ class MainWindow(QMainWindow):
         self.settings = QSettings("StockPicker", "StockPicker")
         self._screener: ScreenerThread | None = None
         self._ds_thread: DeepSeekThread | None = None
+        self._crit_dlg: "PickCriteriaDialog | None" = None
         self._min_thread: MinFetchThread | None = None
         self._day_thread: DayFetchThread | None = None
         self._day_pending = None  # 等待中的最新日K请求 (code, name, date)
@@ -1930,12 +1941,22 @@ class MainWindow(QMainWindow):
         return {"默认": old} if old else {}
 
     def on_pick_criteria(self):
+        # 非模态：弹出后主界面仍可操作；已打开则置顶激活
+        if self._crit_dlg is not None and self._crit_dlg.isVisible():
+            self._crit_dlg.raise_()
+            self._crit_dlg.activateWindow()
+            return
         tags = self._load_criteria_tags()
         cur = str(self.settings.value("pick_criteria_current", "") or "")
-        dlg = PickCriteriaDialog(tags, cur, self)
-        if dlg.exec() != QDialog.Accepted:
+        self._crit_dlg = PickCriteriaDialog(tags, cur, self)
+        self._crit_dlg.setWindowModality(Qt.NonModal)
+        self._crit_dlg.accepted.connect(self._on_criteria_accepted)
+        self._crit_dlg.show()
+
+    def _on_criteria_accepted(self):
+        if self._crit_dlg is None:
             return
-        tags, cur = dlg.result_tags()
+        tags, cur = self._crit_dlg.result_tags()
         self.settings.setValue(
             "pick_criteria_tags", json.dumps(tags, ensure_ascii=False))
         self.settings.setValue("pick_criteria_current", cur)
