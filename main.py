@@ -12,6 +12,7 @@ import json
 import os
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import (QBuffer, QByteArray, QDate, QEvent, QIODevice,
@@ -35,7 +36,8 @@ import data
 from chart import DRAW_COLORS, KLineChart
 from deepseek_client import (AI_PRESETS, API_URL, DEFAULT_MODEL, fix_pattern,
                              generate_pattern, interpret_description,
-                             normalize_url, sanitize_key)
+                             normalize_url, organize_stats_requirement,
+                             run_statistics, sanitize_key)
 from dsl import CompiledPattern, PatternError
 from screener import ScreenerThread
 from theme import (ACCENTS, DEFAULT_ACCENT, DEFAULT_DENSITY, DEFAULT_THEME,
@@ -43,25 +45,11 @@ from theme import (ACCENTS, DEFAULT_ACCENT, DEFAULT_DENSITY, DEFAULT_THEME,
 
 PATTERNS_FILE = os.path.join(data.app_data_dir(), "patterns.json")
 FAVORITES_FILE = os.path.join(data.app_data_dir(), "favorites.json")
-NOTES_FILE = os.path.join(data.app_data_dir(), "notes.json")
 
-
-def _load_notes_file() -> dict:
-    try:
-        with open(NOTES_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-        return {str(k): str(v) for k, v in d.items()
-                if str(k).strip() and isinstance(v, str)}
-    except Exception:  # noqa: BLE001
-        return {}
-
-
-def _write_notes_file(notes: dict):
-    try:
-        with open(NOTES_FILE, "w", encoding="utf-8") as f:
-            json.dump(notes, f, ensure_ascii=False, indent=2)
-    except Exception:  # noqa: BLE001
-        pass
+# AI 统计：单只样本采集的K线窗口与样本上限，控制 token 用量
+STATS_PRE_BARS = 3        # 命中日前回看根数
+STATS_FWD_BARS = 8       # 命中日后前瞻根数
+STATS_MAX_SAMPLES = 80   # 参与统计的最大样本数（超出取前 N 只并提示）
 
 # 可叠加的指数（代码, 名称, 东财 secid）
 INDEX_LIST = [
@@ -558,7 +546,7 @@ class PickCriteriaDialog(QDialog):
         right = QVBoxLayout()
         right.setSpacing(4)
         self.lb_name = QLabel("")
-        self.lb_name.setObjectName("note_title")
+        self.lb_name.setObjectName("sub_head")
         right.addWidget(self.lb_name)
         self.ed = QPlainTextEdit()
         self.ed.setPlaceholderText(
@@ -698,6 +686,161 @@ class DeepSeekThread(QThread):
             self.failed.emit(str(e))
 
 
+def _stats_bars_for(sample: dict) -> dict | None:
+    """采集单只样本命中日前后的日K，返回紧凑 dict；失败返回 None。"""
+    code = str(sample.get("code", "")).strip()
+    name = str(sample.get("name", "")).strip()
+    date = str(sample.get("date", "")).strip()
+    if not code or not date:
+        return None
+    try:
+        hit = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    beg = (hit - timedelta(days=45)).strftime("%Y%m%d")
+    end = datetime.now().strftime("%Y%m%d")
+    try:
+        df = data.fetch_kline(code, beg, end)
+    except Exception:  # noqa: BLE001
+        return None
+    if df is None or df.empty:
+        return None
+    dates = [str(x)[:10] for x in df["date"]]
+    idx = -1
+    for i, d in enumerate(dates):
+        if d == date:
+            idx = i
+            break
+    if idx < 0:
+        for i in range(len(dates) - 1, -1, -1):
+            if dates[i] <= date:
+                idx = i
+                break
+    if idx < 0:
+        return None
+    cols = list(df.columns)
+
+    def num(row, k):
+        if k not in cols:
+            return None
+        try:
+            f = float(row[k])
+        except (TypeError, ValueError):
+            return None
+        if f != f:  # NaN
+            return None
+        return f
+
+    s = max(0, idx - STATS_PRE_BARS)
+    e = min(len(df), idx + STATS_FWD_BARS + 1)
+    bars = []
+    for i in range(s, e):
+        row = df.iloc[i]
+        vol = num(row, "volume")
+        bars.append({
+            "d": dates[i],
+            "o": round(num(row, "open"), 3) if num(row, "open") is not None else None,
+            "h": round(num(row, "high"), 3) if num(row, "high") is not None else None,
+            "l": round(num(row, "low"), 3) if num(row, "low") is not None else None,
+            "c": round(num(row, "close"), 3) if num(row, "close") is not None else None,
+            "v": round(vol / 10000.0, 1) if vol is not None else None,
+            "pct": round(num(row, "pct"), 2) if num(row, "pct") is not None else None,
+        })
+    return {"code": code, "name": name, "date": date, "bars": bars}
+
+
+class StatsThread(QThread):
+    """AI 统计后台线程。
+
+    mode: organize=整理统计要求(不采K线) / run=采集样本K线并生成统计结论。
+    """
+    progress = Signal(int, int, str)   # done, total, 当前股票
+    done_text = Signal(str)
+    failed = Signal(str)
+
+    def __init__(self, api_key: str, mode: str, requirement: str,
+                 samples: list, organized: str = "", model: str = "",
+                 base_url: str = "", timeout: float = 180.0, parent=None):
+        super().__init__(parent)
+        self._key = api_key
+        self._mode = mode
+        self._requirement = requirement
+        self._organized = organized
+        self._samples = samples
+        self._model = model
+        self._base_url = base_url
+        self._timeout = timeout
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def _overview(self) -> str:
+        n = len(self._samples)
+        if not n:
+            return "样本为空"
+        dates = sorted({str(s.get("date", "")) for s in self._samples
+                        if s.get("date")})
+        names = [f"{s.get('name') or s.get('code')}({s.get('date')})"
+                 for s in self._samples[:30]]
+        lines = [f"样本数：{n}"]
+        if dates:
+            lines.append(f"命中日范围：{dates[0]} ~ {dates[-1]}")
+        lines.append("前 30 只：" + "、".join(names))
+        if n > 30:
+            lines.append(f"（其余 {n - 30} 只略）")
+        return "\n".join(lines)
+
+    def run(self):
+        try:
+            if self._mode == "organize":
+                txt = organize_stats_requirement(
+                    self._key, self._requirement, self._overview(),
+                    model=self._model, base_url=self._base_url,
+                    timeout=min(self._timeout, 60.0))
+                self.done_text.emit(txt)
+                return
+            samples = self._samples[:STATS_MAX_SAMPLES]
+            truncated = len(self._samples) > STATS_MAX_SAMPLES
+            total = len(samples)
+            rows = []
+            done = 0
+            pool = ThreadPoolExecutor(max_workers=8)
+            futures = {pool.submit(_stats_bars_for, s): s for s in samples}
+            for fut in as_completed(futures):
+                if self._stop:
+                    break
+                done += 1
+                s = futures[fut]
+                try:
+                    r = fut.result()
+                except Exception:  # noqa: BLE001
+                    r = None
+                if r:
+                    rows.append(r)
+                self.progress.emit(
+                    done, total, str(s.get("name") or s.get("code") or ""))
+            pool.shutdown(wait=False, cancel_futures=True)
+            if self._stop:
+                return
+            if not rows:
+                raise RuntimeError(
+                    "未能获取到样本K线数据，请检查网络或换个样本来源")
+            note = ""
+            if truncated:
+                note = (f"样本共 {len(self._samples)} 只，为控制单次统计用量，"
+                        f"已取前 {STATS_MAX_SAMPLES} 只参与统计。")
+            data_json = json.dumps(rows, ensure_ascii=False,
+                                   separators=(",", ":"))
+            req = self._organized.strip() or self._requirement.strip()
+            txt = run_statistics(self._key, req, data_json, note=note,
+                                 model=self._model, base_url=self._base_url,
+                                 timeout=self._timeout)
+            self.done_text.emit(txt)
+        except Exception as e:  # noqa: BLE001
+            self.failed.emit(str(e))
+
+
 class MinFetchThread(QThread):
     """后台拉取分钟K线。mode: min1 / min5 / trend。"""
     done = Signal(str, object, str, str, float)  # mode, df, code, date_str, prev_close
@@ -806,16 +949,11 @@ class MainWindow(QMainWindow):
         self._probe_want = ""    # 待探测日期（用户连续改日期时只保留最后一次）
         self._probe_cur = ""     # 正在探测的日期
         self._note_date = ""     # 当前标注对应的日期
-        # 笔记：右侧竖排标签栏，正文编辑区点开后出现，按名字存进 notes.json
-        self._notes: dict[str, str] = {}
-        self._cur_note = ""
-        self._note_tag_btns: list[QPushButton] = []
-        self._note_prev_width = 170      # 收起编辑区时恢复的右栏宽度
-        self._note_save_timer = QTimer(self)
-        self._note_save_timer.setSingleShot(True)
-        self._note_save_timer.setInterval(1500)
-        self._note_save_timer.timeout.connect(self._save_current_note)
-        self._notes = _load_notes_file()
+        # AI 统计：右侧栏，样本选择 → 统计要求 → AI 整理 → 开始统计 → 结论
+        self._stats_samples: list[dict] = []   # 当前样本 [{code,name,date}]
+        self._stats_sample_map: dict[str, list[dict]] = {}
+        self._stats_thread: StatsThread | None = None
+        self._stats_prev_width = 340
         # 旧版本保存过自定义K线背景的，继续视为手动颜色，不被主题覆盖
         if (self.settings.value("chart_bg")
                 and self.settings.value("chart_bg_auto") is None):
@@ -828,9 +966,9 @@ class MainWindow(QMainWindow):
         self._left_panel = self._build_left()
         splitter.addWidget(self._left_panel)
         splitter.addWidget(self._build_right())
-        self._note_panel = self._build_note_panel()
-        splitter.addWidget(self._note_panel)
-        splitter.setSizes([420, 860, 170])
+        self._stats_panel = self._build_stats_panel()
+        splitter.addWidget(self._stats_panel)
+        splitter.setSizes([400, 740, 360])
         splitter.setCollapsible(0, False)
         splitter.setCollapsible(1, False)
         splitter.setCollapsible(2, False)
@@ -853,8 +991,12 @@ class MainWindow(QMainWindow):
             splitter.restoreState(sp)
         # restoreState 会一并恢复旧版本保存的手柄宽度，需在其后重设
         splitter.setHandleWidth(7)
-        if str(self.settings.value("note_panel_visible", "1")) == "0":
-            self._set_note_panel_visible(False)
+        stats_visible = str(self.settings.value(
+            "stats_panel_visible",
+            self.settings.value("note_panel_visible", "1")))
+        if stats_visible == "0":
+            self._set_stats_panel_visible(False)
+        self._refresh_stats_sources()
         self._apply_theme()
         self.statusBar().showMessage("就绪")
 
@@ -898,10 +1040,10 @@ class MainWindow(QMainWindow):
             grp4.addAction(act)
             self._density_acts[key] = act
         menu.addSeparator()
-        self.act_note_panel = menu.addAction("显示笔记栏")
-        self.act_note_panel.setCheckable(True)
-        self.act_note_panel.setChecked(True)
-        self.act_note_panel.triggered.connect(self._set_note_panel_visible)
+        self.act_stats_panel = menu.addAction("显示统计栏")
+        self.act_stats_panel.setCheckable(True)
+        self.act_stats_panel.setChecked(True)
+        self.act_stats_panel.triggered.connect(self._set_stats_panel_visible)
         menu.addAction("K线配色…", self._open_color_dialog)
         menu.addAction("K线背景颜色…", self._pick_bg)
         menu.addAction("恢复默认外观", self._reset_appearance)
@@ -1189,270 +1331,297 @@ class MainWindow(QMainWindow):
         h.addWidget(b_rm)
         return w
 
-    # ---------------- 笔记 ----------------
-    def _build_note_panel(self) -> QWidget:
-        """窗口最右侧的笔记栏。
+    # ---------------- AI 统计 ----------------
+    def _build_stats_panel(self) -> QWidget:
+        """窗口最右侧的 AI 统计栏。
 
-        标签竖排；正文编辑区默认隐藏，点标签或新建笔记后才展开。
+        五步：① 样本选择 → ② 统计要求 → ③ AI 整理 → ④ 开始统计 → ⑤ 统计结论。
         """
         w = QWidget()
-        w.setObjectName("note_panel")
+        w.setObjectName("stats_panel")
         w.setAttribute(Qt.WA_StyledBackground, True)
-        w.setMinimumWidth(150)
-        v = QVBoxLayout(w)
+        w.setMinimumWidth(280)
+
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+
+        host = QWidget()
+        v = QVBoxLayout(host)
         v.setContentsMargins(8, 8, 8, 8)
         v.setSpacing(6)
 
+        # 标题栏
         hdr = QHBoxLayout()
         hdr.setContentsMargins(0, 0, 0, 0)
-        lb_title = QLabel("笔记")
-        lb_title.setObjectName("note_title")
+        lb_title = QLabel("AI 统计")
+        lb_title.setObjectName("stats_title")
         btn_hide = QPushButton("×")
-        btn_hide.setObjectName("note_hide")
+        btn_hide.setObjectName("stats_hide")
         btn_hide.setFixedSize(18, 18)
         btn_hide.setCursor(Qt.PointingHandCursor)
-        btn_hide.setToolTip("隐藏笔记栏（「外观」菜单里可重新显示）")
-        btn_hide.clicked.connect(lambda: self._set_note_panel_visible(False))
+        btn_hide.setToolTip("隐藏统计栏（「外观」菜单里可重新显示）")
+        btn_hide.clicked.connect(lambda: self._set_stats_panel_visible(False))
         hdr.addWidget(lb_title, stretch=1)
         hdr.addWidget(btn_hide)
         v.addLayout(hdr)
 
-        self.btn_new_note = QPushButton("新建笔记")
-        self.btn_new_note.setObjectName("danger")
-        self.btn_new_note.setCursor(Qt.PointingHandCursor)
-        self.btn_new_note.setToolTip("新建一个可命名的笔记")
-        self.btn_new_note.clicked.connect(self._on_new_note)
-        v.addWidget(self.btn_new_note)
+        def section(text: str) -> QLabel:
+            lb = QLabel(text)
+            lb.setObjectName("stats_section")
+            return lb
 
-        # 标签竖排，超出时内部滚动
-        self._note_tag_row = QVBoxLayout()
-        self._note_tag_row.setContentsMargins(0, 0, 0, 0)
-        self._note_tag_row.setSpacing(4)
-        self._note_tag_host = QWidget()
-        self._note_tag_host.setLayout(self._note_tag_row)
-        self._note_tag_scroll = QScrollArea()
-        self._note_tag_scroll.setObjectName("note_tag_scroll")
-        self._note_tag_scroll.setWidgetResizable(True)
-        self._note_tag_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
-        self._note_tag_scroll.setVerticalScrollBarPolicy(Qt.ScrollBarAsNeeded)
-        self._note_tag_scroll.setFrameShape(QFrame.NoFrame)
-        self._note_tag_scroll.setWidget(self._note_tag_host)
-        v.addWidget(self._note_tag_scroll, stretch=1)
+        # ① 样本选择
+        v.addWidget(section("① 样本选择"))
+        row1 = QHBoxLayout()
+        row1.setContentsMargins(0, 0, 0, 0)
+        row1.setSpacing(4)
+        row1.addWidget(QLabel("来源"))
+        self.cb_stats_source = QComboBox()
+        self.cb_stats_source.setMinimumWidth(140)
+        self.cb_stats_source.currentIndexChanged.connect(
+            self._on_stats_source_changed)
+        row1.addWidget(self.cb_stats_source, stretch=1)
+        self.btn_stats_refresh = QPushButton("刷新")
+        self.btn_stats_refresh.setCursor(Qt.PointingHandCursor)
+        self.btn_stats_refresh.setToolTip("重新读取筛选结果与收藏夹")
+        self.btn_stats_refresh.clicked.connect(self._refresh_stats_sources)
+        row1.addWidget(self.btn_stats_refresh)
+        v.addLayout(row1)
+        self.lb_stats_sample = QLabel("")
+        self.lb_stats_sample.setObjectName("stats_hint")
+        self.lb_stats_sample.setWordWrap(True)
+        v.addWidget(self.lb_stats_sample)
 
-        # 正文编辑区：默认不显示，点标签后出现
-        self._note_edit_box = QWidget()
-        ev = QVBoxLayout(self._note_edit_box)
-        ev.setContentsMargins(0, 6, 0, 0)
-        ev.setSpacing(4)
+        # ② 统计要求
+        v.addWidget(section("② 统计要求"))
+        self.ed_stats_req = QPlainTextEdit()
+        self.ed_stats_req.setPlaceholderText(
+            "写明要统计的要求，以及希望统计结论包含的内容。\n"
+            "例如：统计命中后 5 日平均涨幅、胜率，结论给出数值和风险提示。")
+        self.ed_stats_req.setFixedHeight(84)
+        v.addWidget(self.ed_stats_req)
 
-        hrow = QHBoxLayout()
-        hrow.setContentsMargins(0, 0, 0, 0)
-        self.lb_note_title = QLabel("")
-        self.lb_note_title.setObjectName("note_title")
-        btn_collapse = QPushButton("收起")
-        btn_collapse.setFixedHeight(20)
-        btn_collapse.setCursor(Qt.PointingHandCursor)
-        btn_collapse.setToolTip("收起笔记编辑区")
-        btn_collapse.clicked.connect(self._hide_note_editor)
-        hrow.addWidget(self.lb_note_title, stretch=1)
-        hrow.addWidget(btn_collapse)
-        ev.addLayout(hrow)
+        # ③ AI 整理
+        v.addWidget(section("③ AI 整理"))
+        self.btn_stats_organize = QPushButton("AI 整理要求")
+        self.btn_stats_organize.setCursor(Qt.PointingHandCursor)
+        self.btn_stats_organize.setToolTip(
+            "让 AI 把统计要求整理成清晰可执行的清单，可在此基础上修改")
+        self.btn_stats_organize.clicked.connect(self.on_stats_organize)
+        v.addWidget(self.btn_stats_organize)
+        self.ed_stats_organized = QPlainTextEdit()
+        self.ed_stats_organized.setPlaceholderText(
+            "点上方按钮让 AI 整理，整理结果会显示在这里，可直接修改")
+        self.ed_stats_organized.setFixedHeight(100)
+        v.addWidget(self.ed_stats_organized)
 
-        self.ed_note = QPlainTextEdit()
-        self.ed_note.setPlaceholderText("在这里记录…")
-        self.ed_note.setContextMenuPolicy(Qt.DefaultContextMenu)
-        self.ed_note.textChanged.connect(self._on_note_text_changed)
-        ev.addWidget(self.ed_note, stretch=1)
+        # ④ 统计
+        v.addWidget(section("④ 统计"))
+        self.btn_stats_run = QPushButton("开始统计")
+        self.btn_stats_run.setObjectName("primary")
+        self.btn_stats_run.setCursor(Qt.PointingHandCursor)
+        self.btn_stats_run.setToolTip(
+            "采集样本命中日前后的K线，交给 AI 完成统计并输出结论")
+        self.btn_stats_run.clicked.connect(self.on_stats_run)
+        v.addWidget(self.btn_stats_run)
+        self.pb_stats = QProgressBar()
+        self.pb_stats.setVisible(False)
+        self.pb_stats.setFormat("%v/%m")
+        v.addWidget(self.pb_stats)
 
-        self._note_edit_box.setVisible(False)
-        v.addWidget(self._note_edit_box, stretch=2)
+        # ⑤ 统计结论
+        v.addWidget(section("⑤ 统计结论"))
+        self.ed_stats_conclusion = QPlainTextEdit()
+        self.ed_stats_conclusion.setReadOnly(True)
+        self.ed_stats_conclusion.setPlaceholderText("统计完成后结论显示在这里")
+        v.addWidget(self.ed_stats_conclusion, stretch=1)
 
-        self._refresh_note_bar()
+        v.addStretch(1)
+        scroll.setWidget(host)
+
+        outer = QVBoxLayout(w)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        outer.addWidget(scroll)
         return w
 
-    def _show_note_editor(self):
-        """展开编辑区；右栏太窄时顺带加宽。"""
-        self._note_edit_box.setVisible(True)
-        sizes = self._splitter.sizes()
-        if len(sizes) == 3 and sizes[2] < 330:
-            if sizes[2] > 0:
-                self._note_prev_width = sizes[2]
-            sizes[2] = 340
-            self._splitter.setSizes(sizes)
-        self.lb_note_title.setText(self._cur_note)
-
-    def _hide_note_editor(self):
-        """收起编辑区并恢复原来的右栏宽度。"""
-        self._save_current_note()
-        self._note_edit_box.setVisible(False)
-        self.lb_note_title.setText("")
-        sizes = self._splitter.sizes()
-        if len(sizes) == 3 and self._note_panel.isVisible():
-            sizes[2] = min(self._note_prev_width or 170, 240)
-            self._splitter.setSizes(sizes)
-
-    def _set_note_panel_visible(self, visible: bool):
-        """显示/隐藏右侧笔记栏，并记住状态。"""
+    def _set_stats_panel_visible(self, visible: bool):
+        """显示/隐藏右侧统计栏，并记住状态。"""
         if visible:
-            self._note_panel.setVisible(True)
+            self._stats_panel.setVisible(True)
             sizes = self._splitter.sizes()
             if len(sizes) == 3 and sizes[2] < 120:
-                sizes[2] = max(self._note_prev_width, 170)
+                sizes[2] = max(self._stats_prev_width, 300)
                 self._splitter.setSizes(sizes)
         else:
-            if self._note_edit_box.isVisible():
-                self._save_current_note()
-                self._note_edit_box.setVisible(False)
             sizes = self._splitter.sizes()
             if len(sizes) == 3 and sizes[2] >= 120:
-                self._note_prev_width = sizes[2]
-            self._note_panel.setVisible(False)
-        self.settings.setValue("note_panel_visible", "1" if visible else "0")
-        if hasattr(self, "act_note_panel"):
-            self.act_note_panel.setChecked(visible)
+                self._stats_prev_width = sizes[2]
+            self._stats_panel.setVisible(False)
+        self.settings.setValue("stats_panel_visible", "1" if visible else "0")
+        if hasattr(self, "act_stats_panel"):
+            self.act_stats_panel.setChecked(visible)
 
-    def _refresh_note_bar(self):
-        """重建标签按钮列表并选中当前笔记。"""
-        # 清掉旧按钮和旧弹簧，否则新标签会被之前的弹簧挤到底部
-        while self._note_tag_row.count():
-            item = self._note_tag_row.takeAt(0)
-            old = item.widget()
-            if old is not None:
-                old.setParent(None)
-                old.deleteLater()
-        self._note_tag_btns.clear()
+    def _collect_results_samples(self) -> list[dict]:
+        out = []
+        for r in range(self.table.rowCount()):
+            code = self.table.item(r, 0)
+            name = self.table.item(r, 1)
+            date = self.table.item(r, 2)
+            if code is None:
+                continue
+            out.append({"code": code.text(),
+                        "name": name.text() if name else "",
+                        "date": date.text() if date else ""})
+        return out
 
-        names = list(self._notes.keys())
-        names.sort()     # 按名字排序，避免新建一个跑到队尾
-        for name in names:
-            b = QPushButton(name)
-            b.setObjectName("note_tag")
-            b.setCheckable(True)
-            b.setCursor(Qt.PointingHandCursor)
-            b.setToolTip(f"「{name}」\n单击编辑 / 双击重命名 / 右键删除")
-            b.clicked.connect(lambda _c=False, n=name: self._switch_to_note(n))
-            b.mouseDoubleClickEvent = (
-                lambda _ev, n=name: self._rename_note(n))
-            b.setContextMenuPolicy(Qt.CustomContextMenu)
-            b.customContextMenuRequested.connect(
-                lambda pos, n=name, btn=b:
-                    self._on_note_tag_menu(pos, n, btn))
-            self._note_tag_row.addWidget(b)
-            self._note_tag_btns.append(b)
+    def _refresh_stats_sources(self):
+        """重建样本来源下拉：筛选结果 + 各收藏夹。"""
+        if not hasattr(self, "cb_stats_source"):
+            return
+        prev_key = self.cb_stats_source.currentData()
+        sources = []
+        res = self._collect_results_samples()
+        sources.append(("results", f"筛选结果（{len(res)}）", res))
+        try:
+            folders, items = _read_fav_data()
+        except Exception:  # noqa: BLE001
+            folders, items = [DEFAULT_FAV_FOLDER], []
+        for f in folders:
+            fitems = [{"code": str(it.get("code", "")),
+                       "name": str(it.get("name", "")),
+                       "date": str(it.get("date", ""))}
+                      for it in items if it.get("folder") == f]
+            sources.append((f"fav:{f}", f"收藏夹：{f}（{len(fitems)}）", fitems))
 
-        self._note_tag_row.addStretch(1)
-        self._update_tag_checked()
+        self.cb_stats_source.blockSignals(True)
+        self.cb_stats_source.clear()
+        self._stats_sample_map = {}
+        for key, label, samples in sources:
+            self.cb_stats_source.addItem(label, key)
+            self._stats_sample_map[key] = samples
+        # 恢复之前选中，否则选第一个非空来源
+        idx = self.cb_stats_source.findData(prev_key)
+        if idx < 0:
+            idx = 0
+            for i in range(self.cb_stats_source.count()):
+                if self._stats_sample_map.get(
+                        self.cb_stats_source.itemData(i)):
+                    idx = i
+                    break
+        self.cb_stats_source.setCurrentIndex(idx)
+        self.cb_stats_source.blockSignals(False)
+        self._on_stats_source_changed(idx)
 
-    def _update_tag_checked(self):
-        for b in self._note_tag_btns:
-            b.setChecked(b.text() == self._cur_note)
+    def _on_stats_source_changed(self, i: int):
+        if i < 0:
+            return
+        key = self.cb_stats_source.itemData(i)
+        self._stats_samples = self._stats_sample_map.get(key, [])
+        n = len(self._stats_samples)
+        cap = STATS_MAX_SAMPLES
+        if n > cap:
+            self.lb_stats_sample.setText(
+                f"已选 {n} 只样本（统计时取前 {cap} 只）")
+        else:
+            self.lb_stats_sample.setText(f"已选 {n} 只样本")
 
-    def _on_new_note(self):
-        """弹框让用户命名新建笔记。"""
-        name, ok = QInputDialog.getText(
-            self, "新建笔记", "笔记名称：", echo=QLineEdit.Normal)
-        if not ok:
-            return
-        name = name.strip()
-        if not name:
-            QMessageBox.information(self, "笔记", "名字不能为空。")
-            return
-        if name in self._notes:
-            QMessageBox.information(self, "笔记", f"已存在「{name}」。")
-            return
-        self._notes[name] = ""
-        self._refresh_note_bar()
-        self._switch_to_note(name)
-        self.ed_note.setFocus()
-        self.statusBar().showMessage(f"已新建笔记「{name}」")
+    def _stats_ready(self, need_req: bool):
+        """返回 (conf, samples, requirement)；不满足时弹提示并返回 (None,...)。"""
+        samples = self._stats_samples
+        if not samples:
+            QMessageBox.information(
+                self, "提示",
+                "请先在①选择样本来源：先「开始筛选」得到结果，或把个股加入收藏夹。")
+            return None, [], ""
+        conf = self._ai_conf()
+        if not conf["key"]:
+            QMessageBox.information(
+                self, "提示", "请先在菜单「AI → AI 设置」里填写 API Key")
+            return None, [], ""
+        req = self.ed_stats_req.toPlainText().strip()
+        org = self.ed_stats_organized.toPlainText().strip()
+        if need_req and not req:
+            QMessageBox.information(self, "提示", "请先在②填写统计要求")
+            return None, [], ""
+        if not need_req and not req and not org:
+            QMessageBox.information(
+                self, "提示", "请先在②填写统计要求（或先点③AI 整理）")
+            return None, [], ""
+        return conf, samples, (org or req)
 
-    def _on_note_text_changed(self):
-        """正文变化，延迟保存；切换笔记时已 blockSignals，不会误触发。"""
-        if not self._cur_note:
-            return
-        self._note_save_timer.start()   # 重启 1.5s 定时器
+    def _stats_set_busy(self, busy: bool):
+        self.btn_stats_organize.setEnabled(not busy)
+        self.btn_stats_run.setEnabled(not busy)
+        self.btn_stats_run.setText("统计中…" if busy else "开始统计")
 
-    def _switch_to_note(self, name: str | None):
-        """切换当前笔记：先把旧笔记内容存起来，再载入新笔记。"""
-        self._save_current_note()
-        if not name or name not in self._notes:
-            self._cur_note = ""
-            self.ed_note.blockSignals(True)
-            self.ed_note.clear()
-            self.ed_note.blockSignals(False)
-            self._hide_note_editor()
-            self._update_tag_checked()
+    def on_stats_organize(self):
+        if self._stats_thread is not None and self._stats_thread.isRunning():
             return
-        self._cur_note = name
-        self.ed_note.blockSignals(True)
-        self.ed_note.setPlainText(self._notes.get(name, ""))
-        self.ed_note.blockSignals(False)
-        self._show_note_editor()
-        self._update_tag_checked()
+        conf, samples, req = self._stats_ready(need_req=True)
+        if conf is None:
+            return
+        self._stats_set_busy(True)
+        self.ed_stats_organized.clear()
+        self.ed_stats_organized.setPlaceholderText("AI 正在整理统计要求…")
+        self.statusBar().showMessage("AI 正在整理统计要求…")
+        self._stats_thread = StatsThread(
+            conf["key"], "organize", req, samples,
+            model=conf["model"], base_url=conf["base_url"], parent=self)
+        self._stats_thread.done_text.connect(self._on_stats_organize_done)
+        self._stats_thread.failed.connect(self._on_stats_failed)
+        self._stats_thread.start()
 
-    def _rename_note(self, old_name: str):
-        if old_name not in self._notes:
+    def _on_stats_organize_done(self, txt: str):
+        self.ed_stats_organized.setPlainText(txt)
+        self.ed_stats_organized.setPlaceholderText(
+            "整理结果如上，可直接修改后点「开始统计」")
+        self._stats_set_busy(False)
+        self.statusBar().showMessage("统计要求已整理，可修改后开始统计")
+
+    def on_stats_run(self):
+        if self._stats_thread is not None and self._stats_thread.isRunning():
             return
-        new_name, ok = QInputDialog.getText(
-            self, "重命名笔记", "新名称：", text=old_name)
-        if not ok:
+        conf, samples, req = self._stats_ready(need_req=False)
+        if conf is None:
             return
-        new_name = new_name.strip()
-        if not new_name or new_name == old_name:
-            return
-        if new_name in self._notes:
-            QMessageBox.information(self, "笔记", f"已存在「{new_name}」。")
-            return
-        content = self._notes.pop(old_name)
-        self._notes[new_name] = content
-        if self._cur_note == old_name:
-            self._cur_note = new_name
-        _write_notes_file(self._notes)
-        self._refresh_note_bar()
+        self._stats_set_busy(True)
+        self.pb_stats.setVisible(True)
+        self.pb_stats.setRange(0, max(1, len(samples)))
+        self.pb_stats.setValue(0)
+        self.ed_stats_conclusion.clear()
+        self.ed_stats_conclusion.setPlaceholderText(
+            "正在采集样本K线并统计，请稍候…")
+        self.statusBar().showMessage("开始统计：正在采集样本数据…")
+        self._stats_thread = StatsThread(
+            conf["key"], "run", self.ed_stats_req.toPlainText().strip(),
+            samples,
+            organized=self.ed_stats_organized.toPlainText().strip(),
+            model=conf["model"], base_url=conf["base_url"], parent=self)
+        self._stats_thread.progress.connect(self._on_stats_progress)
+        self._stats_thread.done_text.connect(self._on_stats_run_done)
+        self._stats_thread.failed.connect(self._on_stats_failed)
+        self._stats_thread.start()
+
+    def _on_stats_progress(self, done: int, total: int, name: str):
+        self.pb_stats.setRange(0, max(1, total))
+        self.pb_stats.setValue(done)
         self.statusBar().showMessage(
-            f"笔记「{old_name}」已重命名为「{new_name}」")
+            f"统计采集中 {done}/{total}：{name}")
 
-    def _delete_note(self, name: str):
-        if name not in self._notes:
-            return
-        reply = QMessageBox.question(
-            self, "删除笔记",
-            f"确定删除笔记「{name}」？此操作无法撤销。",
-            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
-        if reply != QMessageBox.Yes:
-            return
-        self._notes.pop(name, None)
-        _write_notes_file(self._notes)
-        self._refresh_note_bar()
-        if self._cur_note == name:
-            remaining = list(self._notes.keys())
-            remaining.sort()
-            self._switch_to_note(remaining[0] if remaining else None)
-        self.statusBar().showMessage(f"笔记「{name}」已删除")
+    def _on_stats_run_done(self, txt: str):
+        self.ed_stats_conclusion.setPlainText(txt)
+        self.pb_stats.setVisible(False)
+        self._stats_set_busy(False)
+        self.statusBar().showMessage("统计完成")
 
-    def _on_note_tag_menu(self, pos, name: str, btn: QPushButton):
-        """笔记标签右键菜单。"""
-        menu = QMenu(self)
-        act_rename = menu.addAction("重命名")
-        act_delete = menu.addAction("删除")
-        act = menu.exec(btn.mapToGlobal(pos))
-        if act is None:
-            return
-        if act is act_rename:
-            self._rename_note(name)
-        elif act is act_delete:
-            self._delete_note(name)
-
-    def _save_current_note(self):
-        """把当前编辑中的正文写回 self._notes（暂不写文件，统一在 save_all 写）。"""
-        self._note_save_timer.stop()
-        if self._cur_note:
-            self._notes[self._cur_note] = self.ed_note.toPlainText()
-
-    def _save_all_notes(self):
-        """先保存当前笔记，再整体写文件。"""
-        self._save_current_note()
-        _write_notes_file(self._notes)
+    def _on_stats_failed(self, msg: str):
+        self.pb_stats.setVisible(False)
+        self._stats_set_busy(False)
+        self.statusBar().showMessage("统计失败")
+        QMessageBox.warning(self, "统计失败", msg)
 
     def _on_pool_changed(self, i: int):
         all_a = self.cb_pool.itemText(i) == "全部A股"
@@ -2182,6 +2351,7 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage(msg)
         if self.table.rowCount():
             self.table.setCurrentCell(0, 0)
+        self._refresh_stats_sources()
 
     def _on_scan_failed(self, msg: str):
         self.btn_scan.setText("开始筛选")
@@ -2327,6 +2497,7 @@ class MainWindow(QMainWindow):
             self.tabs.setCurrentIndex(0)
         self._last_fav_folder = cur
         self._fav_busy = False
+        self._refresh_stats_sources()
 
     def on_add_favorite(self):
         row = self.table.currentRow()
@@ -3027,7 +3198,9 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "导入失败", str(e))
 
     def closeEvent(self, event):
-        self._save_all_notes()
+        if self._stats_thread is not None and self._stats_thread.isRunning():
+            self._stats_thread.stop()
+            self._stats_thread.wait(3000)
         self.settings.setValue("win_geometry", self.saveGeometry())
         self.settings.setValue("splitter_state", self._splitter.saveState())
         if self._cur_draw_code:

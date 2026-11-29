@@ -159,29 +159,16 @@ QLabel#warnnote {{ color: #e8890c; font-weight: 600; }}
 QToolTip {{ background: {panel2}; color: {text};
            border: 1px solid {border}; padding: 4px 7px; border-radius: 5px; }}
 
-/* 固定红：新建笔记按钮，不跟主题强调色走 */
-QPushButton#danger {{ background: #e5484d; color: #ffffff;
-    border: 1px solid #e5484d; border-radius: 6px;
-    padding: 4px 14px; font-weight: 600; }}
-QPushButton#danger:hover {{ background: #f55a5f; border-color: #f55a5f; }}
-QPushButton#danger:pressed {{ background: #b93b40; border-color: #b93b40; }}
+QLabel#sub_head {{ color: {sub}; font-weight: 600; }}
 
-/* 笔记栏：贴在窗口最右侧 */
-QWidget#note_panel {{ background: {panel2};
+/* AI 统计栏：贴在窗口最右侧，内容可滚动 */
+QWidget#stats_panel {{ background: {panel2};
     border-left: 1px solid {border}; }}
-QLabel#note_title {{ color: {sub}; font-weight: 600; }}
-QPushButton#note_hide {{ background: transparent; border: none;
+QLabel#stats_title {{ color: {text}; font-weight: 700; font-size: 10pt; }}
+QLabel#stats_section {{ color: {accent}; font-weight: 600;
+    padding-top: 4px; }}
+QLabel#stats_hint {{ color: {sub}; font-size: 8pt; }}
+QPushButton#stats_hide {{ background: transparent; border: none;
     color: {sub}; font-size: 12pt; padding: 0; }}
-QPushButton#note_hide:hover {{ color: {text}; }}
-QScrollArea#note_tag_scroll {{ background: transparent; border: none; }}
-QScrollArea#note_tag_scroll QWidget {{ background: transparent; }}
-
-/* 笔记标签：竖排、左对齐，选中变主题强调色 */
-QPushButton#note_tag {{ background: transparent; color: {sub};
-    border: 1px dashed {border}; border-radius: 6px;
-    padding: 5px 9px; font-size: 9pt; text-align: left; }}
-QPushButton#note_tag:hover {{ color: {text};
-    border: 1px solid {accent}; }}
-QPushButton#note_tag:checked {{ background: {accent}; color: #ffffff;
-    border: 1px solid {accent}; font-weight: 600; }}
+QPushButton#stats_hide:hover {{ color: {text}; }}
 """

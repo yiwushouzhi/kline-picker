@@ -204,3 +204,59 @@ def fix_pattern(api_key: str, description: str, bad_content: str,
     if not isinstance(spec, dict) or not spec.get("rules"):
         raise RuntimeError("AI 返回的内容不是有效条件 JSON")
     return spec
+
+
+STATS_ORGANIZE_PROMPT = """你是A股量化统计助手。用户选定了一组股票样本，并用自然语言描述了统计要求。
+请把用户的统计要求整理成清晰、无歧义、可执行的统计任务清单，供用户检查和修改。
+
+要求：
+- 纯中文，分条列出，不要输出 JSON 或代码。
+- 明确：要统计的指标（如命中后 N 日平均涨幅、胜率、最大回撤、放量占比等）、
+  统计口径（样本范围、时间窗口、是否含未收盘日）、分组维度（用户没提则不强行分组）。
+- 明确统计结论应包含的内容（关键数值、占比、极值样本、结论解读、风险提示）。
+- 用户描述模糊处给出合理默认值并标注（如“N 日”默认取 5 日）。
+- 控制在 15 行以内，结尾写一句“以上整理如有不妥可直接修改”。"""
+
+STATS_RUN_SYSTEM = """你是A股量化统计助手。给定一组股票样本在命中日前后的日K线数据（JSON），
+请严格按照用户的统计要求完成统计，并用中文输出统计结论。
+
+数据说明：样本是一个数组，每个元素含 code(代码)、name(名称)、date(命中日)、bars(命中日前后的日K序列)。
+每根 bar 含：d(日期)、o(开盘)、h(最高)、l(最低)、c(收盘)、v(成交量·万手)、pct(涨跌幅·%)。
+
+要求：
+- 所有数值必须由给定样本数据计算得出，不得编造；数据不足的指标要明确说明无法计算。
+- 可按需计算：区间涨跌幅、平均/中位涨幅、胜率(上涨占比)、最大盈利/最大亏损、放量占比等。
+- 输出结构：① 关键统计指标（数值 + 占比）② 极值与分布 ③ 结论与解读 ④ 风险与局限（样本量、未收盘、未来函数等）。
+- 中文，条理清晰，控制在 40 行以内。"""
+
+
+def organize_stats_requirement(api_key: str, requirement: str,
+                               sample_overview: str = "",
+                               model: str = DEFAULT_MODEL,
+                               timeout: float = 60.0,
+                               base_url: str = "") -> str:
+    """统计第 ③ 步：让 AI 整理用户的统计要求（纯文本，供用户修改）。"""
+    user = (requirement or "（用户未填写统计要求）").strip()
+    if sample_overview.strip():
+        user += "\n\n样本概况：\n" + sample_overview.strip()
+    text = _chat(api_key, STATS_ORGANIZE_PROMPT, user, model, timeout,
+                 json_mode=False, base_url=base_url)
+    text = text.strip()
+    if not text:
+        raise RuntimeError("AI 未返回统计要求整理")
+    return text
+
+
+def run_statistics(api_key: str, requirement: str, sample_data: str,
+                   note: str = "", model: str = DEFAULT_MODEL,
+                   timeout: float = 180.0, base_url: str = "") -> str:
+    """统计第 ④/⑤ 步：把样本K线数据 + 统计要求发给 AI，返回统计结论文本。"""
+    user = ((requirement or "（无统计要求）").strip()
+            + "\n\n" + (note.strip() + "\n\n" if note.strip() else "")
+            + "样本数据（JSON）：\n" + sample_data)
+    text = _chat(api_key, STATS_RUN_SYSTEM, user, model, timeout,
+                 json_mode=False, base_url=base_url)
+    text = text.strip()
+    if not text:
+        raise RuntimeError("AI 未返回统计结论")
+    return text
