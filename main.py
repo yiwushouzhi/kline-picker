@@ -930,6 +930,7 @@ class MainWindow(QMainWindow):
         self._screener: ScreenerThread | None = None
         self._ds_thread: DeepSeekThread | None = None
         self._crit_dlg: "PickCriteriaDialog | None" = None
+        self._crit_hidden_by_min = False  # 主界面最小化时临时收起选图标准窗口
         self._min_thread: MinFetchThread | None = None
         self._day_thread: DayFetchThread | None = None
         self._day_pending = None  # 等待中的最新日K请求 (code, name, date)
@@ -2110,17 +2111,40 @@ class MainWindow(QMainWindow):
         return {"默认": old} if old else {}
 
     def on_pick_criteria(self):
-        # 非模态：弹出后主界面仍可操作；已打开则置顶激活
+        # 独立窗口（不挂在主界面上）：打开和操作时不会激活或带出主界面，
+        # 主界面保持原来的最小化/前后顺序不变。
         if self._crit_dlg is not None and self._crit_dlg.isVisible():
             self._crit_dlg.raise_()
             self._crit_dlg.activateWindow()
             return
         tags = self._load_criteria_tags()
         cur = str(self.settings.value("pick_criteria_current", "") or "")
-        self._crit_dlg = PickCriteriaDialog(tags, cur, self)
+        self._crit_dlg = PickCriteriaDialog(tags, cur)
         self._crit_dlg.setWindowModality(Qt.NonModal)
+        self._crit_dlg.setAttribute(Qt.WA_DeleteOnClose, True)
         self._crit_dlg.accepted.connect(self._on_criteria_accepted)
+        self._crit_dlg.destroyed.connect(self._on_criteria_destroyed)
         self._crit_dlg.show()
+        self._crit_dlg.raise_()
+        self._crit_dlg.activateWindow()
+
+    def _on_criteria_destroyed(self, *_):
+        self._crit_dlg = None
+        self._crit_hidden_by_min = False
+
+    def changeEvent(self, event):
+        # 主界面最小化时把选图标准窗口一起收起，恢复时再显示回来
+        super().changeEvent(event)
+        if event.type() != QEvent.WindowStateChange or self._crit_dlg is None:
+            return
+        if self.isMinimized():
+            if self._crit_dlg.isVisible():
+                self._crit_hidden_by_min = True
+                self._crit_dlg.hide()
+        elif self._crit_hidden_by_min:
+            self._crit_hidden_by_min = False
+            self._crit_dlg.show()
+            self._crit_dlg.raise_()
 
     def _on_criteria_accepted(self):
         if self._crit_dlg is None:
@@ -3198,6 +3222,8 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "导入失败", str(e))
 
     def closeEvent(self, event):
+        if self._crit_dlg is not None:
+            self._crit_dlg.close()
         if self._stats_thread is not None and self._stats_thread.isRunning():
             self._stats_thread.stop()
             self._stats_thread.wait(3000)
