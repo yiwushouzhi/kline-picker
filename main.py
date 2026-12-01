@@ -991,9 +991,9 @@ class MainWindow(QMainWindow):
             splitter.restoreState(sp)
         # restoreState 会一并恢复旧版本保存的手柄宽度，需在其后重设
         splitter.setHandleWidth(7)
-        stats_visible = str(self.settings.value(
-            "stats_panel_visible",
-            self.settings.value("note_panel_visible", "1")))
+        # 统计栏是新功能，默认显示；只有用户主动隐藏过统计栏才保持隐藏
+        # （不沿用旧版「笔记栏」的隐藏状态，否则升级后看不到统计栏）
+        stats_visible = str(self.settings.value("stats_panel_visible", "1"))
         if stats_visible == "0":
             self._set_stats_panel_visible(False)
         self._refresh_stats_sources()
