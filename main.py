@@ -980,6 +980,11 @@ class MainWindow(QMainWindow):
         self._apply_chart_colors()
         self._apply_rr_colors()
         self._cur_draw_code = ""   # 当前已加载标注的股票代码
+        # K线界面当前显示的个股（供「收藏」按钮使用）
+        self._view_stock = ("", "", "")   # (code, name, date)
+        self._view_from_fav = False       # 是否来自收藏夹页签（而非筛选结果）
+        self._view_spec = None            # 收藏夹记录里的选股条件
+        self._view_pname = ""             # 收藏夹记录里的条件名称
 
         QApplication.instance().installEventFilter(self)
         self._build_appearance_menu()
@@ -1753,12 +1758,16 @@ class MainWindow(QMainWindow):
         self.btn_sidebar.setCheckable(True)
         self.btn_sidebar.setChecked(True)
         self.btn_sidebar.toggled.connect(self._left_panel.setVisible)
+        self.btn_fav = QPushButton("收藏")
+        self.btn_fav.setCursor(Qt.PointingHandCursor)
+        self.btn_fav.setToolTip("把当前K线显示的个股加入收藏（等同 Insert 键）")
+        self.btn_fav.clicked.connect(self.on_favorite_current)
         mode_btns = (self.btn_day, self.btn_trend, self.btn_m1, self.btn_m5)
         for b in mode_btns:
             b.setCheckable(True)
             b.setAutoExclusive(True)   # 周期按钮互斥，当前周期常亮
         self._chart_btns = [*mode_btns, self.btn_fit, self.btn_reset,
-                            self.btn_bg, self.btn_sidebar]
+                            self.btn_bg, self.btn_sidebar, self.btn_fav]
         for b in mode_btns:
             bar.addWidget(b)
         bar.addWidget(self._make_sep())
@@ -1767,6 +1776,8 @@ class MainWindow(QMainWindow):
         bar.addWidget(self._make_sep())
         bar.addWidget(self.btn_bg)
         bar.addWidget(self.btn_sidebar)
+        bar.addWidget(self._make_sep())
+        bar.addWidget(self.btn_fav)
         menu = QMenu(self)
         for tname, hexv in [("深黑", "#0f1115"), ("纯黑", "#000000"),
                             ("深蓝", "#101820"), ("浅灰", "#f0f0f0")]:
@@ -1894,7 +1905,8 @@ class MainWindow(QMainWindow):
         lay.addWidget(self.chart, stretch=1)
         hint = QLabel("滚轮/↑↓=缩放  拖动=平移  空格=下一日  Shift+空格=上一日  "
                       "鼠标/←→=十字光标  回车/双击=当日5分钟  Esc=日K  "
-                      "PgUp/PgDn=切换个股  Insert=收藏  Del=剔除收藏  "
+                      "PgUp/PgDn=切换个股  Insert 或「收藏」按钮=收藏  "
+                      "Del=剔除收藏  "
                       "选择模式拖动标注=调整  右键标注=删除  单击文字=编辑  "
                       "画完自动回到选择")
         hint.setObjectName("hint")
@@ -2374,6 +2386,7 @@ class MainWindow(QMainWindow):
         code = self.table.item(row, 0).text()
         name = self.table.item(row, 1).text()
         date = self.table.item(row, 2).text()
+        self._view_from_fav = False
         self._load_day_chart(code, name, date)
 
     def _load_day_chart(self, code: str, name: str, date: str):
@@ -2381,6 +2394,7 @@ class MainWindow(QMainWindow):
         if self._cur_draw_code and self._cur_draw_code != code:
             _save_drawings(self._cur_draw_code, self.chart.drawings())
         self._cur_draw_code = code
+        self._view_stock = (code, name, date)
         self._day_want = code
         self.chart.set_drawings(_load_drawings(code))
         # 先用本地缓存秒显，网络数据在后台补齐
@@ -2515,12 +2529,34 @@ class MainWindow(QMainWindow):
         code = self.table.item(row, 0).text()
         name = self.table.item(row, 1).text() if self.table.item(row, 1) else ""
         date = self.table.item(row, 2).text() if self.table.item(row, 2) else ""
+        spec, pname = self._current_spec_pname()
+        self._favorite_add(code, name, date, spec, pname)
+
+    def _current_spec_pname(self):
+        """当前「生成公式」框里的条件与名称。"""
         spec = None
         try:
             spec = json.loads(self.ed_dsl.toPlainText())
         except json.JSONDecodeError:
             pass
-        pname = (spec or {}).get("name") or "自定义条件"
+        return spec, ((spec or {}).get("name") or "自定义条件")
+
+    def on_favorite_current(self):
+        """K线界面「收藏」按钮：收藏当前K线显示的个股。"""
+        code, name, date = self._view_stock
+        if not code:
+            self.statusBar().showMessage("当前没有可收藏的个股")
+            return
+        if self._view_from_fav:
+            spec = self._view_spec
+            pname = self._view_pname or "自定义条件"
+        else:
+            spec, pname = self._current_spec_pname()
+        self._favorite_add(code, name, date, spec, pname)
+
+    def _favorite_add(self, code: str, name: str, date: str,
+                      spec, pname: str):
+        """把一只个股加入收藏夹：选夹、去重、写入、刷新。"""
         folders, items = _read_fav_data()
         # 优先使用条件关联的收藏夹
         linked = self._get_linked_folder(pname)
@@ -2775,6 +2811,9 @@ class MainWindow(QMainWindow):
             return
         it = fitems[row]
         self._last_fav_folder = folder
+        self._view_from_fav = True
+        self._view_spec = it.get("pattern")
+        self._view_pname = str(it.get("pattern_name", "") or "")
         self._load_day_chart(it.get("code", ""), it.get("name", ""),
                              it.get("date", ""))
         self.statusBar().showMessage(
