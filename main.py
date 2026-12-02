@@ -16,19 +16,19 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timedelta
 
 from PySide6.QtCore import (QBuffer, QByteArray, QDate, QEvent, QIODevice,
-                            QObject, QPointF, QSettings, Qt, QThread,
-                            QTimer, Signal)
-from PySide6.QtGui import (QAction, QActionGroup, QColor, QFont, QIcon,
-                           QKeyEvent, QKeySequence, QPainter, QPen, QPixmap,
-                           QPolygonF)
+                            QObject, QPointF, QSettings, QStandardPaths, Qt,
+                            QThread, QTimer, QUrl, Signal)
+from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices,
+                           QFont, QIcon, QKeyEvent, QKeySequence, QPainter,
+                           QPen, QPixmap, QPolygonF)
 from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog,
                                QComboBox, QDateEdit, QDialog,
                                QDialogButtonBox, QFileDialog, QFontComboBox,
                                QFrame, QGridLayout, QGroupBox, QHBoxLayout,
                                QHeaderView, QInputDialog, QLabel, QLineEdit,
                                QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QDoubleSpinBox, QProgressBar, QPushButton,
-                               QScrollArea, QSpinBox, QSplitter,
+                               QDoubleSpinBox, QProgressBar, QProgressDialog,
+                               QPushButton, QScrollArea, QSpinBox, QSplitter,
                                QTabWidget, QTableWidget, QTableWidgetItem,
                                QVBoxLayout, QWidget)
 
@@ -893,6 +893,48 @@ class DayFetchThread(QThread):
             self.failed.emit(self._name, str(e))
 
 
+def _shot_part(text) -> str:
+    """截图文件名片段：去掉 Windows 文件名不允许的字符。"""
+    bad = '\\/:*?"<>|'
+    out = "".join("_" if (c in bad or c.isspace()) else c for c in str(text))
+    out = out.strip("._")
+    return out or "未命名"
+
+
+class ShotThread(QThread):
+    """批量截图：后台逐只拉取日K，取到一只就交给主线程渲染保存。"""
+    ready = Signal(int, str, str, str, object)   # 序号, code, name, date, df
+    problem = Signal(int, str, str)              # 序号, 个股, 原因
+    progress = Signal(int, int)                  # 已完成, 总数
+
+    def __init__(self, items: list, parent=None):
+        super().__init__(parent)
+        self._items = list(items)
+        self._stop = False
+
+    def stop(self):
+        self._stop = True
+
+    def run(self):
+        end = datetime.now().strftime("%Y%m%d")
+        total = len(self._items)
+        for i, (code, name, date) in enumerate(self._items):
+            if self._stop:
+                break
+            try:
+                df = data.fetch_kline(code, "19900101", end)
+                df = data.ensure_today_bar(df, code, end)
+            except Exception as e:  # noqa: BLE001
+                self.problem.emit(i, f"{name} {code}", str(e))
+                self.progress.emit(i + 1, total)
+                continue
+            if df is None or df.empty:
+                self.problem.emit(i, f"{name} {code}", "无数据")
+            else:
+                self.ready.emit(i, code, name, date, df)
+            self.progress.emit(i + 1, total)
+
+
 class TradeDayProbe(QThread):
     """用上证指数日K判断某日是否开市（周末已在主线程判定，无需探测）。
 
@@ -954,6 +996,14 @@ class MainWindow(QMainWindow):
         self._stats_sample_map: dict[str, list[dict]] = {}
         self._stats_thread: StatsThread | None = None
         self._stats_prev_width = 340
+        # 批量截图
+        self._shot_thread: "ShotThread | None" = None
+        self._shot_dlg: QProgressDialog | None = None
+        self._shot_saved = 0
+        self._shot_failed = 0
+        self._shot_fail_msgs: list[str] = []
+        self._shot_label = ""
+        self._shot_cancelled = False
         # 旧版本保存过自定义K线背景的，继续视为手动颜色，不被主题覆盖
         if (self.settings.value("chart_bg")
                 and self.settings.value("chart_bg_auto") is None):
@@ -1056,6 +1106,15 @@ class MainWindow(QMainWindow):
         mdata = self.menuBar().addMenu("数据")
         mdata.addAction("导出数据…", self._export_data)
         mdata.addAction("导入数据…", self._import_data)
+
+        mshot = self.menuBar().addMenu("截图")
+        mshot.addAction("截图当前K线", self.on_shot_current)
+        mshot.addSeparator()
+        mshot.addAction("批量截图：筛选结果…", self.on_shot_screener)
+        mshot.addAction("批量截图：收藏夹…", self.on_shot_favorites)
+        mshot.addSeparator()
+        mshot.addAction("设置截图保存目录…", self.on_shot_pick_dir)
+        mshot.addAction("打开截图保存目录", self.on_shot_open_dir)
 
         mcrit = self.menuBar().addMenu("选图标准")
         mcrit.addAction("选图标准…", self.on_pick_criteria)
@@ -3244,12 +3303,193 @@ class MainWindow(QMainWindow):
         except Exception as e:  # noqa: BLE001
             QMessageBox.warning(self, "导入失败", str(e))
 
+    # ---------------- 截图 ----------------
+    def _shot_dir(self) -> str:
+        """截图保存目录：用户设置优先，否则放到系统图片目录。"""
+        path = str(self.settings.value("shot_dir", "") or "").strip()
+        if not path:
+            base = QStandardPaths.writableLocation(
+                QStandardPaths.PicturesLocation) or os.path.expanduser("~")
+            path = os.path.join(base, "KLine选股截图")
+        try:
+            os.makedirs(path, exist_ok=True)
+        except OSError:
+            pass
+        return path
+
+    def on_shot_pick_dir(self):
+        cur = self._shot_dir()
+        path = QFileDialog.getExistingDirectory(self, "选择截图保存目录", cur)
+        if path:
+            self.settings.setValue("shot_dir", path)
+            self.statusBar().showMessage(f"截图保存目录：{path}")
+
+    def on_shot_open_dir(self):
+        QDesktopServices.openUrl(QUrl.fromLocalFile(self._shot_dir()))
+
+    def on_shot_current(self):
+        code, name, date = self._view_stock
+        if not code or not self.chart.has_data():
+            self.statusBar().showMessage("当前没有可截图的K线")
+            return
+        now = datetime.now().strftime("%H%M%S")
+        fname = (f"{_shot_part(code)}_{_shot_part(name)}_"
+                 f"{_shot_part(date)}_{now}.png")
+        path = os.path.join(self._shot_dir(), fname)
+        if self.chart.grab().save(path, "PNG"):
+            self.statusBar().showMessage(f"已保存截图：{path}")
+        else:
+            QMessageBox.warning(self, "截图失败", f"无法保存到：{path}")
+
+    def on_shot_screener(self):
+        items = []
+        for r in range(self.table.rowCount()):
+            it0 = self.table.item(r, 0)
+            if it0 is None or not it0.text():
+                continue
+            nm = self.table.item(r, 1)
+            dt = self.table.item(r, 2)
+            items.append((it0.text(), nm.text() if nm else "",
+                          dt.text() if dt else ""))
+        if not items:
+            QMessageBox.information(self, "批量截图", "筛选结果为空，请先执行筛选")
+            return
+        self._start_shot_batch(items, "筛选结果")
+
+    def on_shot_favorites(self):
+        folders, items = _read_fav_data()
+        if not items:
+            QMessageBox.information(self, "批量截图", "收藏夹为空")
+            return
+        opts = ["全部收藏夹"] + list(folders)
+        cur = self._active_fav_folder()
+        idx = opts.index(cur) if cur in opts else 0
+        sel, ok = QInputDialog.getItem(self, "批量截图", "选择要截图的收藏夹：",
+                                       opts, idx, False)
+        if not ok or not sel:
+            return
+        seen = set()
+        picked = []
+        for it in items:
+            if sel != "全部收藏夹" and it.get("folder") != sel:
+                continue
+            code = str(it.get("code", ""))
+            date = str(it.get("date", ""))
+            if not code or (code, date) in seen:
+                continue
+            seen.add((code, date))
+            picked.append((code, str(it.get("name", "")), date))
+        if not picked:
+            QMessageBox.information(self, "批量截图", "所选收藏夹没有可截图的个股")
+            return
+        self._start_shot_batch(picked, sel)
+
+    def _start_shot_batch(self, items: list, label: str):
+        if self._shot_thread is not None and self._shot_thread.isRunning():
+            self.statusBar().showMessage("正在批量截图，请稍候")
+            return
+        if not items:
+            return
+        self._shot_saved = 0
+        self._shot_failed = 0
+        self._shot_fail_msgs = []
+        self._shot_label = label
+        self._shot_cancelled = False
+        dlg = QProgressDialog("准备批量截图…", "取消", 0, len(items), self)
+        dlg.setWindowTitle("批量截图")
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setAutoClose(False)
+        dlg.setAutoReset(False)
+        self._shot_dlg = dlg
+        th = ShotThread(items, self)
+        self._shot_thread = th
+        th.ready.connect(self._on_shot_ready)
+        th.problem.connect(self._on_shot_problem)
+        th.progress.connect(self._on_shot_progress)
+        th.finished.connect(self._on_shot_finished)
+        dlg.canceled.connect(self._on_shot_cancel)
+        th.start()
+        dlg.show()
+        self.statusBar().showMessage(f"批量截图（{label}）：共 {len(items)} 只")
+
+    def _on_shot_progress(self, done: int, total: int):
+        if self._shot_dlg is not None:
+            self._shot_dlg.setMaximum(total)
+            self._shot_dlg.setValue(done)
+
+    def _on_shot_ready(self, _idx: int, code: str, name: str, date: str, df):
+        if self._shot_cancelled:
+            return
+        pm = self._chart_shot_pixmap(code, name, date, df)
+        fname = f"{_shot_part(code)}_{_shot_part(name)}_{_shot_part(date)}.png"
+        path = os.path.join(self._shot_dir(), fname)
+        if pm.save(path, "PNG"):
+            self._shot_saved += 1
+        else:
+            self._shot_failed += 1
+            self._shot_fail_msgs.append(f"{name} {code}（保存失败）")
+        if self._shot_dlg is not None:
+            self._shot_dlg.setLabelText(f"正在截图：{name} {code}")
+
+    def _on_shot_problem(self, _idx: int, who: str, msg: str):
+        self._shot_failed += 1
+        if len(self._shot_fail_msgs) < 20:
+            self._shot_fail_msgs.append(f"{who}（{msg}）")
+
+    def _on_shot_cancel(self):
+        self._shot_cancelled = True
+        if self._shot_thread is not None:
+            self._shot_thread.stop()
+        self.statusBar().showMessage("已取消批量截图")
+
+    def _on_shot_finished(self):
+        th = self._shot_thread
+        self._shot_thread = None
+        if th is not None:
+            th.deleteLater()
+        if self._shot_dlg is not None:
+            self._shot_dlg.close()
+            self._shot_dlg = None
+        verb = "已取消批量截图" if self._shot_cancelled else "批量截图完成"
+        msg = (f"{verb}（{self._shot_label}）：成功 {self._shot_saved} 张，"
+               f"失败 {self._shot_failed} 只，目录：{self._shot_dir()}")
+        self.statusBar().showMessage(msg)
+        if self._shot_failed or self._shot_cancelled:
+            detail = "\n".join(self._shot_fail_msgs[:10])
+            text = msg + (f"\n\n失败明细：\n{detail}" if detail else "")
+            QMessageBox.information(self, "批量截图", text)
+
+    def _chart_shot_pixmap(self, code: str, name: str, date: str, df) -> QPixmap:
+        """按当前配色，用离屏图表渲染一张该股的日K图。"""
+        shot = KLineChart()
+        shot.resize(max(960, self.chart.width()), max(600, self.chart.height()))
+        shot.set_bg(self.chart.bg_color())
+        up, down = self.chart.updown_colors()
+        shot.set_updown_colors(up, down)
+        periods, colors = self.chart.ma_config()
+        shot.set_ma_config(periods, colors, self.chart.ma_width())
+        shot.set_draw_colors(self.chart.draw_colors())
+        rr = self.chart.rr_colors()
+        shot.set_rr_colors(rr["profit_color"], rr["loss_color"],
+                           rr["entry_color"])
+        fam, size, color = self.chart.text_style()
+        shot.set_text_style(fam, size, color)
+        shot.set_drawings(_load_drawings(code))
+        shot.set_data(code, name, df, date)
+        pm = shot.grab()
+        shot.deleteLater()
+        return pm
+
     def closeEvent(self, event):
         if self._crit_dlg is not None:
             self._crit_dlg.close()
         if self._stats_thread is not None and self._stats_thread.isRunning():
             self._stats_thread.stop()
             self._stats_thread.wait(3000)
+        if self._shot_thread is not None and self._shot_thread.isRunning():
+            self._shot_thread.stop()
+            self._shot_thread.wait(3000)
         self.settings.setValue("win_geometry", self.saveGeometry())
         self.settings.setValue("splitter_state", self._splitter.saveState())
         if self._cur_draw_code:

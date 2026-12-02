@@ -318,6 +318,14 @@ class KLineChart(QWidget):
     def mode(self) -> str:
         return self._mode
 
+    def has_data(self) -> bool:
+        """是否已载入可绘制的K线数据。"""
+        return bool(self._dates)
+
+    def bg_color(self) -> str:
+        """当前背景色（十六进制）。"""
+        return self._bg.name()
+
     def match_date(self) -> str:
         return self._match_date
 
