@@ -1288,17 +1288,35 @@ class MainWindow(QMainWindow):
         self.dt_date.setToolTip("按 年/月/日 分段编辑，或用 ↑↓ 调整、日历选择")
         row.addWidget(QLabel("日期"))
         row.addWidget(self.dt_date)
+        self.ck_range = QCheckBox("范围")
+        self.ck_range.setToolTip("勾选后按起止日期区间筛选，区间内每个交易日都匹配")
+        self.ck_range.toggled.connect(self._sync_date_inputs)
+        self.ck_range.toggled.connect(self._on_range_toggled)
+        row.addWidget(self.ck_range)
         self.lb_date_note = QLabel("")
         self.lb_date_note.setObjectName("warnnote")
         self.lb_date_note.setToolTip("所选日期为休市日时，筛选结果会为空")
         row.addWidget(self.lb_date_note)
         self.ck_today = QCheckBox("当日")
-        self.ck_today.toggled.connect(self.dt_date.setDisabled)
+        self.ck_today.toggled.connect(self._sync_date_inputs)
         self.ck_today.toggled.connect(self._update_date_note)
         self.dt_date.dateChanged.connect(self._update_date_note)
         row.addWidget(self.ck_today)
         v.addLayout(row)
-        self._update_date_note()
+
+        self.w_end = QWidget()
+        re = QHBoxLayout(self.w_end)
+        re.setContentsMargins(0, 0, 0, 0)
+        self.dt_date_end = QDateEdit(QDate.currentDate())
+        self.dt_date_end.setCalendarPopup(True)
+        self.dt_date_end.setDisplayFormat("yyyy-MM-dd")
+        self.dt_date_end.setToolTip("区间结束日期（含当天）")
+        self.dt_date_end.dateChanged.connect(self._update_date_note)
+        re.addWidget(QLabel("结束"))
+        re.addWidget(self.dt_date_end)
+        self.w_end.setVisible(False)
+        v.addWidget(self.w_end)
+        self._sync_date_inputs()
 
         row = QHBoxLayout()
         self.cb_pool = QComboBox()
@@ -1693,6 +1711,20 @@ class MainWindow(QMainWindow):
         self.w_excl.setVisible(all_a)
 
     # ---------------- 休市日标注 ----------------
+    def _sync_date_inputs(self, *_args):
+        """日期输入联动：勾「当日」时范围失效，勾「范围」时显示结束日期。"""
+        today = self.ck_today.isChecked()
+        rng = self.ck_range.isChecked() and not today
+        self.ck_range.setEnabled(not today)
+        self.dt_date.setDisabled(today)
+        self.dt_date_end.setDisabled(today)
+        self.w_end.setVisible(rng)
+
+    def _on_range_toggled(self, on: bool):
+        if on and self.dt_date_end.date() < self.dt_date.date():
+            self.dt_date_end.setDate(self.dt_date.date())
+        self._update_date_note()
+
     def _update_date_note(self, *_args):
         """日期旁标注：周末本地判定，工作日尽量用上证指数日K校验。"""
         if self.ck_today.isChecked():
@@ -1700,6 +1732,13 @@ class MainWindow(QMainWindow):
             # 盘中选“当日”时，命中基于未收盘的K线，收盘后可能变化
             self.lb_date_note.setText(
                 "盘中未收盘" if data.market_is_open() else "")
+            return
+        if self.ck_range.isChecked():
+            # 区间按交易日逐日匹配，无需休市标注
+            self._note_date = ""
+            self.lb_date_note.setText(
+                "结束早于开始" if self.dt_date_end.date() < self.dt_date.date()
+                else "")
             return
         qd = self.dt_date.date()
         text = f"{qd.year():04d}-{qd.month():02d}-{qd.day():02d}"
@@ -2382,6 +2421,14 @@ class MainWindow(QMainWindow):
             return
         if self.ck_today.isChecked():
             start = end = datetime.now().strftime("%Y-%m-%d")
+        elif self.ck_range.isChecked():
+            qs = self.dt_date.date()
+            qe = self.dt_date_end.date()
+            if qe < qs:
+                QMessageBox.warning(self, "提示", "结束日期不能早于开始日期")
+                return
+            start = qs.toString("yyyy-MM-dd")
+            end = qe.toString("yyyy-MM-dd")
         else:
             start = end = self.dt_date.date().toString("yyyy-MM-dd")
 
@@ -2439,7 +2486,10 @@ class MainWindow(QMainWindow):
         msg = f"筛选完成，共 {count} 条命中"
         msg += getattr(self._screener, "result_note", "")
         if count == 0:
-            msg += "（请确认所选日期是交易日，或放宽条件）"
+            if self.ck_range.isChecked() and not self.ck_today.isChecked():
+                msg += "（请确认所选日期区间内有交易日，或放宽条件）"
+            else:
+                msg += "（请确认所选日期是交易日，或放宽条件）"
         self.statusBar().showMessage(msg)
         if self.table.rowCount():
             self.table.setCurrentCell(0, 0)
