@@ -2033,7 +2033,12 @@ class MainWindow(QMainWindow):
                     if ke.modifiers() & Qt.ShiftModifier:
                         self.chart.prev_day()
                     else:
+                        before = self.chart.current_reveal_date()
                         self.chart.next_day()
+                        if (self.chart.mode() == "day"
+                                and self.chart.current_reveal_date() == before):
+                            self.statusBar().showMessage(
+                                "已显示到可揭示的最后一个交易日")
                     return True
                 page = self._active_fav()
                 in_table = (focus is self.table
@@ -2930,7 +2935,7 @@ class MainWindow(QMainWindow):
         self._load_day_chart(code, name, md)
 
     def reset_chart(self):
-        """重置：最新K线回到命中日后 5 个交易日（分钟/分时同样适用）。"""
+        """重置：最新K线回到命中日（分钟/分时同样适用）。"""
         code, name = self._current_code_name()
         if not code:
             return
@@ -2941,7 +2946,7 @@ class MainWindow(QMainWindow):
         self._ref_date = self.chart.current_reveal_date()
         self._ref_pc = self.chart.prev_close_of_reveal()
         if self._ref_date:
-            self.statusBar().showMessage(f"已重置到命中日后 5 个交易日 {self._ref_date}")
+            self.statusBar().showMessage(f"已重置到命中日 {self._ref_date}")
         self._sync_mode_buttons()
 
     # ---------------- 画线 / 均线 / 指数叠加 ----------------

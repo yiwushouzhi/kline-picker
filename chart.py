@@ -14,7 +14,7 @@ GRID = QColor("#232834")
 DAYBREAK = QColor("#3a4250")
 TEXT = QColor("#8b93a3")
 TITLE = QColor("#dfe4ec")
-# 日K默认揭示到命中日之后的交易日数
+# 日K按空格最多可揭示到命中日之后的交易日数
 REVEAL_AFTER_BARS = 5
 # 柔和红绿：饱和度略降，长时间盯盘不刺眼，同时保持涨跌区分度
 UP = QColor("#e2575f")
@@ -234,11 +234,10 @@ class KLineChart(QWidget):
             self._match_idx = len(self._dates) - 1
         self._match_date = (str(match_date)[:10]
                             if 0 <= self._match_idx < len(self._dates) else "")
-        # 默认揭示到命中日之后的若干个交易日（不足则截到最后一根）
-        self._reveal_end = min(len(self._dates) - 1,
-                               self._match_idx + REVEAL_AFTER_BARS)
-        self._bars_visible = float(min(80, max(20, self._reveal_end + 1)))
-        self._left_f = max(0.0, self._reveal_end - self._bars_visible + 1)
+        # 命中日即最新K线；按空格逐日揭示，最多到命中日后 REVEAL_AFTER_BARS 个交易日
+        self._reveal_end = self._match_idx
+        self._bars_visible = float(min(80, max(20, self._match_idx + 1)))
+        self._left_f = max(0.0, self._match_idx - self._bars_visible + 1)
         self.update()
 
     def set_min_data(self, code: str, name: str, klt: int, df,
@@ -689,7 +688,9 @@ class KLineChart(QWidget):
     def next_day(self):
         if self._mode != "day" or not self._dates:
             return
-        if self._reveal_end < len(self._dates) - 1:
+        limit = min(len(self._dates) - 1,
+                    self._match_idx + REVEAL_AFTER_BARS)
+        if self._reveal_end < limit:
             at_edge = self._left_f >= self._follow_left() - 0.5
             self._reveal_end += 1
             self._cursor = self._reveal_end      # 新出现的K线即当前K线
@@ -707,14 +708,13 @@ class KLineChart(QWidget):
             self.update()
 
     def reset_to_match(self):
-        """重置：视图/最新K线回到命中日后第 REVEAL_AFTER_BARS 个交易日。"""
+        """重置：视图/最新K线回到命中日。"""
         if self._mode != "day" or not self._dates:
             return
-        self._reveal_end = min(len(self._dates) - 1,
-                               self._match_idx + REVEAL_AFTER_BARS)
+        self._reveal_end = self._match_idx
         self._cursor = self._reveal_end
-        self._bars_visible = float(min(80, max(20, self._reveal_end + 1)))
-        self._left_f = max(0.0, self._reveal_end - self._bars_visible + 1)
+        self._bars_visible = float(min(80, max(20, self._match_idx + 1)))
+        self._left_f = max(0.0, self._match_idx - self._bars_visible + 1)
         self._clamp_view()
         self.update()
 
