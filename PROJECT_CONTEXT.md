@@ -65,7 +65,7 @@ Windows 安装包由 GitHub Actions（`.github/workflows/windows-build.yml`）�
 ## 版本与发布
 
 - 版本号需同时修改 `build_installer.py` 的 `SETUP_NAME` 和 `installer_app.py` 的 `APP_VER`
-- 当前版本 1.3.7
+- 当前版本 1.3.8
 - 推送 `v*` 标签会触发 Release 并上传安装包
 
 ## 协作约定

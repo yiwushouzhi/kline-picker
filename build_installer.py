@@ -3,7 +3,7 @@
 流程：
   1) 打包主程序 → dist/KLinePicker/（onedir，启动快）
   2) 将主程序目录压成 build/app_payload.zip
-  3) 打包安装器 → dist/KLinePicker_Setup_v1.3.5.exe（单文件）
+  3) 打包安装器 → dist/KLinePicker_Setup_v1.3.8.exe（单文件）
 
 用法：双击 打包安装包.bat，或 python build_installer.py
 """
@@ -18,7 +18,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PY = sys.executable
 APP_DIR = os.path.join(HERE, "dist", "KLinePicker")
 PAYLOAD = os.path.join(HERE, "build", "app_payload.zip")
-SETUP_NAME = "KLinePicker_Setup_v1.3.7"
+SETUP_NAME = "KLinePicker_Setup_v1.3.8"
 
 
 def run(args: list[str]) -> None:
