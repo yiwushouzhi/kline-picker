@@ -18,6 +18,8 @@ favorites.json
 patterns.json
 notes.json
 check16.png
+web_settings.json
+web_password.txt
 
 # 本地密钥与系统文件
 .env

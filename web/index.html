@@ -1,0 +1,166 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<meta name="theme-color" content="#0f1115">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>K线形态选股器</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+
+<!-- 登录 -->
+<div id="loginView" class="login-view">
+  <div class="login-card">
+    <div class="logo">K</div>
+    <h1>K线形态选股器</h1>
+    <p class="muted">手机版</p>
+    <input id="pwdInput" type="password" placeholder="访问密码" autocomplete="current-password">
+    <button id="loginBtn" class="primary wide">进入</button>
+    <p id="loginMsg" class="err"></p>
+  </div>
+</div>
+
+<!-- 主体 -->
+<div id="appView" class="app hidden">
+  <header class="topbar">
+    <span class="brand">K线形态选股器</span>
+    <button id="btnLogout" class="link">退出</button>
+  </header>
+
+  <main id="main">
+    <!-- 筛选 -->
+    <section id="viewScreen" class="view">
+      <div class="card">
+        <div class="card-head">
+          <span>筛选条件</span>
+          <button id="btnCondFold" class="link">收起</button>
+        </div>
+        <div id="condBody">
+          <div class="field-row">
+            <label>已存条件</label>
+            <select id="presetSel"><option value="">（不使用）</option></select>
+          </div>
+          <div class="field-row">
+            <label>名称</label>
+            <input id="condName" placeholder="形态名称">
+          </div>
+          <textarea id="dslText" spellcheck="false"></textarea>
+          <div class="hint">字段 open/high/low/close/volume/pct/turn/ma5/ma10/ma20/ma30；函数 ref(字段,-1)、min/max/abs；offset 0 为命中日。</div>
+          <button id="btnSaveCond" class="link small">保存为已存条件</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="seg" id="dateMode">
+          <button data-mode="today" class="on">当日</button>
+          <button data-mode="single">单日</button>
+          <button data-mode="range">区间</button>
+        </div>
+        <div class="date-row">
+          <input type="date" id="dateStart">
+          <span id="dateTo" class="to">至</span>
+          <input type="date" id="dateEnd">
+        </div>
+
+        <div class="field-row">
+          <label>股票池</label>
+          <select id="poolSel">
+            <option value="all">全部A股</option>
+            <option value="custom">自定义代码</option>
+          </select>
+        </div>
+        <div id="exclBox" class="chips">
+          <label class="chip"><input type="checkbox" id="excl_st" checked>剔除ST</label>
+          <label class="chip"><input type="checkbox" id="excl_star" checked>剔除科创板</label>
+          <label class="chip"><input type="checkbox" id="excl_chinext" checked>剔除创业板</label>
+          <label class="chip"><input type="checkbox" id="excl_bse" checked>剔除北证</label>
+          <label class="chip"><input type="checkbox" id="excl_sh">剔除沪市</label>
+          <label class="chip"><input type="checkbox" id="excl_sz">剔除深市</label>
+        </div>
+        <input id="codesInput" class="hidden" placeholder="600000,000001,300750">
+        <label class="check"><input type="checkbox" id="forceRefresh">强制刷新行情缓存</label>
+        <button id="btnScan" class="primary wide">开始筛选</button>
+        <div id="scanBar" class="progress hidden"><div id="scanBarIn"></div></div>
+        <div id="scanStatus" class="status muted"></div>
+      </div>
+
+      <div class="list-head">
+        <span>筛选结果 <b id="resCount">0</b></span>
+        <button id="btnManageRes" class="link">管理</button>
+      </div>
+      <div id="results" class="list"></div>
+      <div id="resActions" class="batch hidden">
+        <label class="check"><input type="checkbox" id="resAll">全选</label>
+        <button id="btnFavSel">收藏所选</button>
+        <button id="btnDelSel" class="danger">移除所选</button>
+      </div>
+    </section>
+
+    <!-- 收藏 -->
+    <section id="viewFav" class="view hidden">
+      <div class="list-head">
+        <span>收藏夹</span>
+        <button id="btnManageFav" class="link">管理</button>
+      </div>
+      <div id="folderChips" class="chips"></div>
+      <div id="favList" class="list"></div>
+      <div id="favActions" class="batch hidden">
+        <label class="check"><input type="checkbox" id="favAll">全选</label>
+        <button id="btnFavDel" class="danger">删除所选</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabbar">
+    <button id="tabScreen" class="on">筛选</button>
+    <button id="tabFav">收藏</button>
+  </nav>
+</div>
+
+<!-- K线 -->
+<div id="chartSheet" class="sheet hidden">
+  <div class="sheet-head">
+    <button id="chartBack" class="link">返回</button>
+    <div class="sheet-title">
+      <b id="chartName">—</b>
+      <span id="chartCode" class="muted"></span>
+    </div>
+    <button id="chartFav" class="link">收藏</button>
+  </div>
+  <div id="chartLegend" class="legend">
+    <span class="m5"><i></i>MA5</span>
+    <span class="m10"><i></i>MA10</span>
+    <span class="m20"><i></i>MA20</span>
+    <span class="m30"><i></i>MA30</span>
+  </div>
+  <div class="chart-wrap"><canvas id="kline"></canvas></div>
+  <div id="ohlcBar" class="ohlc">单指拖动平移，双指缩放；点K线看明细</div>
+  <div class="chart-actions">
+    <button data-act="prev">上一日</button>
+    <button data-act="reset">重置</button>
+    <button data-act="next">下一日</button>
+  </div>
+  <div id="revealInfo" class="status muted"></div>
+</div>
+
+<!-- 收藏夹选择 -->
+<div id="modal" class="modal hidden">
+  <div class="modal-card">
+    <h3 id="modalTitle">选择收藏夹</h3>
+    <select id="modalSelect"></select>
+    <input id="modalNew" placeholder="新建收藏夹（可选）">
+    <div class="modal-actions">
+      <button id="modalCancel" class="link">取消</button>
+      <button id="modalOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="/static/chart.js"></script>
+<script src="/static/app.js"></script>
+</body>
+</html>

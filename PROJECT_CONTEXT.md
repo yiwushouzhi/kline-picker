@@ -27,6 +27,9 @@ A 股 K 线形态选股器，Python + PySide6 桌面程序，最终打包为 Win
 | `theme.py` | 主题、强调色、密度与 QSS 生成 |
 | `build_installer.py` | 打包脚本，生成单文件安装包 |
 | `installer_app.py` | 安装程序界面与注册表卸载项 |
+| `web_app.py` | 手机版服务端：复用 data/dsl，提供登录、筛选、K线、收藏 HTTP 接口 |
+| `web/` | 手机版前端（移动优先，原生 JS + canvas 自绘 K 线） |
+| `Dockerfile` / `docker-compose.yml` | 手机版公网部署 |
 
 ## 运行与打包
 
@@ -44,10 +47,27 @@ QT_QPA_PLATFORM=offscreen python -c "from PySide6.QtWidgets import QApplication;
 
 Windows 安装包由 GitHub Actions（`.github/workflows/windows-build.yml`）在 `windows-latest` 上构建。
 
+## 手机版（网页）
+
+电脑版保持原样，手机版是独立入口，复用 `data.py` / `dsl.py`，不导入 PySide6：
+
+```bash
+KLINE_WEB_PASSWORD=你的密码 python web_app.py --port 8080
+# 浏览器或手机访问 http://服务器IP:8080
+```
+
+- 未设置 `KLINE_WEB_PASSWORD` 时自动生成密码，打印到控制台并写入 `web_password.txt`
+- 功能：条件 + 日期范围（当日/单日/区间）+ 股票池筛选、结果列表、日K（均线/命中标记/默认揭示命中日后5根/上一日/下一日/重置）、收藏夹（新建夹、批量收藏、批量删除）
+- 前端在 `web/`，接口由 `web_app.py` 提供；登录态用 HttpOnly Cookie，7 天有效
+- 公网部署：`export KLINE_WEB_PASSWORD=... && docker compose up -d --build`，数据落在 `kline-data` 卷
+- 生产环境建议在前面加 Caddy/Nginx 反向代理并启用 HTTPS（Cookie 未强制 Secure，兼容 http 内网）
+
 ## 数据存储
 
 - 运行期数据在 `data.app_data_dir()`：源码运行时为项目目录，打包后为 `%LOCALAPPDATA%\KLinePicker`
+- 手机版可用环境变量 `KLINE_DATA_DIR` 指定独立数据目录（Docker 中为 `/data` 卷）
 - `favorites.json` 收藏夹、`patterns.json` 已存条件、`drawings/<code>.json` 画线标注、`cache/` 行情缓存
+- 手机版另有 `web_settings.json`（会话密钥）与 `web_password.txt`（自动生成的访问密码）
 - 这些都是用户个人数据，**不提交到仓库**（见 `.gitignore`）
 - 「数据」菜单支持整体导出/导入 JSON
 
@@ -61,6 +81,7 @@ Windows 安装包由 GitHub Actions（`.github/workflows/windows-build.yml`）�
 6. 盈亏比区：止损→止盈→拖动建仓区，三区不同配色，显示价位与盈亏比，可拖动修改
 7. 收藏夹与筛选条件关联，收藏直接进入关联夹；多选结果按 Insert 批量收藏
 8. 数据导出/导入、主题与均线颜色自定义
+9. 手机版（公网网页）：同一套条件与筛选逻辑，移动端日K逐日揭示与收藏夹
 
 ## 版本与发布
 

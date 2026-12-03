@@ -17,8 +17,15 @@ import pandas as pd
 import requests
 
 def app_data_dir() -> str:
-    """可写数据目录：打包安装后放用户本地目录，源码运行时保持项目目录。"""
-    if getattr(sys, "frozen", False):
+    """可写数据目录：打包安装后放用户本地目录，源码运行时保持项目目录。
+
+    手机版（web_app.py）可通过环境变量 KLINE_DATA_DIR 指定独立数据目录，
+    便于容器挂载卷持久化收藏夹与行情缓存。
+    """
+    env_dir = os.environ.get("KLINE_DATA_DIR", "").strip()
+    if env_dir:
+        base = env_dir
+    elif getattr(sys, "frozen", False):
         base = os.environ.get("LOCALAPPDATA") or os.path.expanduser("~")
         base = os.path.join(base, "KLinePicker")
     else:

@@ -1,0 +1,15 @@
+services:
+  kline-web:
+    build: .
+    image: kline-picker-web:latest
+    ports:
+      - "8080:8080"
+    environment:
+      # 启动前必须设置：export KLINE_WEB_PASSWORD=你的密码
+      KLINE_WEB_PASSWORD: ${KLINE_WEB_PASSWORD:?请先设置 KLINE_WEB_PASSWORD}
+    volumes:
+      - kline-data:/data
+    restart: unless-stopped
+
+volumes:
+  kline-data:
