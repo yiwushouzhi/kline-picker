@@ -1965,7 +1965,7 @@ class MainWindow(QMainWindow):
         hint = QLabel("滚轮/↑↓=缩放  拖动=平移  空格=下一日  Shift+空格=上一日  "
                       "鼠标/←→=十字光标  回车/双击=当日5分钟  Esc=日K  "
                       "PgUp/PgDn=切换个股  Insert 或「收藏」按钮=收藏  "
-                      "Del=剔除收藏  "
+                      "Del=剔除收藏  Ctrl+Del=批量删除  "
                       "选择模式拖动标注=调整  右键标注=删除  单击文字=编辑  "
                       "画完自动回到选择")
         hint.setObjectName("hint")
@@ -2057,6 +2057,14 @@ class MainWindow(QMainWindow):
                 if ke.key() == Qt.Key_Escape:
                     self.show_day()
                     return True
+                if (ke.key() == Qt.Key_Delete
+                        and ke.modifiers() & Qt.ControlModifier):
+                    page = self._active_fav()
+                    if focus is self.table:
+                        return self._delete_selected_results()
+                    if page is not None and focus is page[1]:
+                        return self._delete_selected_favorites(page[0], page[1])
+                    return False
                 if ke.key() == Qt.Key_Delete and self.tabs.currentIndex() >= 1:
                     self.on_del_favorite()
                     return True
@@ -2537,6 +2545,7 @@ class MainWindow(QMainWindow):
         t.setHorizontalHeaderLabels(["代码", "名称", "命中日期", "选股条件"])
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
         t.setSelectionBehavior(QTableWidget.SelectRows)
+        t.setSelectionMode(QTableWidget.ExtendedSelection)
         t.setEditTriggers(QTableWidget.NoEditTriggers)
         t.setAlternatingRowColors(True)
         t.verticalHeader().setVisible(False)
@@ -2763,6 +2772,62 @@ class MainWindow(QMainWindow):
         self._refresh_fav_table()
         self.statusBar().showMessage(
             f"已从「{folder}」移除 {it.get('name', '')} {it.get('date', '')}")
+
+    @staticmethod
+    def _selected_rows(table) -> list[int]:
+        """表格中选中的行号；没有选区时退回当前行。"""
+        rows = sorted({i.row() for i in table.selectedIndexes()})
+        if rows:
+            return rows
+        row = table.currentRow()
+        return [row] if row >= 0 else []
+
+    def _delete_selected_results(self) -> bool:
+        """批量删除筛选结果中选中的个股。"""
+        rows = self._selected_rows(self.table)
+        if not rows:
+            self.statusBar().showMessage("请先在筛选结果里选中要删除的个股")
+            return True
+        n = len(rows)
+        ok = QMessageBox.question(
+            self, "批量删除筛选结果", f"删除选中的 {n} 条筛选结果？")
+        if ok != QMessageBox.Yes:
+            return True
+        for r in sorted(rows, reverse=True):
+            self.table.removeRow(r)
+        self.lb_count.setText(f"结果：{self.table.rowCount()} 条")
+        self.statusBar().showMessage(f"已删除 {n} 条筛选结果")
+        return True
+
+    def _delete_selected_favorites(self, folder: str, table) -> bool:
+        """批量删除当前收藏夹中选中的收藏。"""
+        rows = self._selected_rows(table)
+        if not rows:
+            self.statusBar().showMessage("请先选中要删除的收藏")
+            return True
+        folders, items = _read_fav_data()
+        fitems = [it for it in items if it.get("folder") == folder]
+        keys = set()
+        for r in rows:
+            if 0 <= r < len(fitems):
+                it = fitems[r]
+                keys.add((it.get("code"), it.get("date"),
+                          it.get("pattern_name")))
+        if not keys:
+            return True
+        n = len(keys)
+        ok = QMessageBox.question(
+            self, "批量删除收藏", f"从「{folder}」删除选中的 {n} 条收藏？")
+        if ok != QMessageBox.Yes:
+            return True
+        kept = [it for it in items
+                if not (it.get("folder") == folder
+                        and (it.get("code"), it.get("date"),
+                             it.get("pattern_name")) in keys)]
+        _write_fav_data(folders, kept)
+        self._refresh_fav_table()
+        self.statusBar().showMessage(f"已从「{folder}」删除 {n} 条收藏")
+        return True
 
     # ---------------- 收藏夹管理 ----------------
     def on_new_fav_folder(self):
