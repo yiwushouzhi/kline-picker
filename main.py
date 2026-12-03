@@ -33,7 +33,7 @@ from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog,
                                QVBoxLayout, QWidget)
 
 import data
-from chart import DRAW_COLORS, KLineChart
+from chart import DRAW_COLORS, KLineChart, REVEAL_AFTER_BARS
 from deepseek_client import (AI_PRESETS, API_URL, DEFAULT_MODEL, fix_pattern,
                              generate_pattern, interpret_description,
                              normalize_url, organize_stats_requirement,
@@ -2935,7 +2935,7 @@ class MainWindow(QMainWindow):
         self._load_day_chart(code, name, md)
 
     def reset_chart(self):
-        """重置：最新K线回到命中日（分钟/分时同样适用）。"""
+        """重置：最新K线回到命中日后 5 个交易日（分钟/分时同样适用）。"""
         code, name = self._current_code_name()
         if not code:
             return
@@ -2946,7 +2946,7 @@ class MainWindow(QMainWindow):
         self._ref_date = self.chart.current_reveal_date()
         self._ref_pc = self.chart.prev_close_of_reveal()
         if self._ref_date:
-            self.statusBar().showMessage(f"已重置到命中日 {self._ref_date}")
+            self.statusBar().showMessage(f"已重置到命中日后 5 个交易日 {self._ref_date}")
         self._sync_mode_buttons()
 
     # ---------------- 画线 / 均线 / 指数叠加 ----------------
@@ -3341,7 +3341,13 @@ class MainWindow(QMainWindow):
         fname = (f"{_shot_part(code)}_{_shot_part(name)}_"
                  f"{_shot_part(date)}_{now}.png")
         path = os.path.join(self._shot_dir(), fname)
-        if self.chart.grab().save(path, "PNG"):
+        # 日K用离屏渲染，统一截到命中日后 5 个交易日；分钟/分时保持所见即所得
+        df = self.chart.dataframe() if self.chart.mode() == "day" else None
+        if df is not None and not df.empty:
+            pm = self._chart_shot_pixmap(code, name, date, df)
+        else:
+            pm = self.chart.grab()
+        if pm.save(path, "PNG"):
             self.statusBar().showMessage(f"已保存截图：{path}")
         else:
             QMessageBox.warning(self, "截图失败", f"无法保存到：{path}")
@@ -3482,6 +3488,8 @@ class MainWindow(QMainWindow):
         shot.set_text_style(fam, size, color)
         shot.set_drawings(_load_drawings(code))
         shot.set_data(code, name, df, date)
+        # 截图统一截到命中日后 5 个交易日
+        shot.reveal_through(REVEAL_AFTER_BARS)
         pm = shot.grab()
         shot.deleteLater()
         return pm

@@ -14,7 +14,7 @@ GRID = QColor("#232834")
 DAYBREAK = QColor("#3a4250")
 TEXT = QColor("#8b93a3")
 TITLE = QColor("#dfe4ec")
-# 日K按空格最多可揭示到命中日之后的交易日数
+# 日K默认揭示到命中日之后的交易日数（截图同样按此范围）
 REVEAL_AFTER_BARS = 5
 # 柔和红绿：饱和度略降，长时间盯盘不刺眼，同时保持涨跌区分度
 UP = QColor("#e2575f")
@@ -234,10 +234,11 @@ class KLineChart(QWidget):
             self._match_idx = len(self._dates) - 1
         self._match_date = (str(match_date)[:10]
                             if 0 <= self._match_idx < len(self._dates) else "")
-        # 命中日即最新K线；按空格逐日揭示，最多到命中日后 REVEAL_AFTER_BARS 个交易日
-        self._reveal_end = self._match_idx
-        self._bars_visible = float(min(80, max(20, self._match_idx + 1)))
-        self._left_f = max(0.0, self._match_idx - self._bars_visible + 1)
+        # 默认揭示到命中日之后的 5 个交易日；按空格继续逐日揭示
+        self._reveal_end = min(len(self._dates) - 1,
+                               self._match_idx + REVEAL_AFTER_BARS)
+        self._bars_visible = float(min(80, max(20, self._reveal_end + 1)))
+        self._left_f = max(0.0, self._reveal_end - self._bars_visible + 1)
         self.update()
 
     def set_min_data(self, code: str, name: str, klt: int, df,
@@ -688,9 +689,7 @@ class KLineChart(QWidget):
     def next_day(self):
         if self._mode != "day" or not self._dates:
             return
-        limit = min(len(self._dates) - 1,
-                    self._match_idx + REVEAL_AFTER_BARS)
-        if self._reveal_end < limit:
+        if self._reveal_end < len(self._dates) - 1:
             at_edge = self._left_f >= self._follow_left() - 0.5
             self._reveal_end += 1
             self._cursor = self._reveal_end      # 新出现的K线即当前K线
@@ -708,15 +707,42 @@ class KLineChart(QWidget):
             self.update()
 
     def reset_to_match(self):
-        """重置：视图/最新K线回到命中日。"""
+        """重置：视图/最新K线回到命中日后第 REVEAL_AFTER_BARS 个交易日。"""
         if self._mode != "day" or not self._dates:
             return
-        self._reveal_end = self._match_idx
+        self._reveal_end = min(len(self._dates) - 1,
+                               self._match_idx + REVEAL_AFTER_BARS)
         self._cursor = self._reveal_end
-        self._bars_visible = float(min(80, max(20, self._match_idx + 1)))
-        self._left_f = max(0.0, self._match_idx - self._bars_visible + 1)
+        self._bars_visible = float(min(80, max(20, self._reveal_end + 1)))
+        self._left_f = max(0.0, self._reveal_end - self._bars_visible + 1)
         self._clamp_view()
         self.update()
+
+    def reveal_through(self, after_bars: int):
+        """把揭示范围限定到命中日后 after_bars 个交易日（截图用）。"""
+        if self._mode != "day" or not self._dates:
+            return
+        self._reveal_end = min(len(self._dates) - 1,
+                               self._match_idx + max(0, int(after_bars)))
+        self._cursor = -1
+        self._bars_visible = float(min(80, max(20, self._reveal_end + 1)))
+        self._left_f = max(0.0, self._reveal_end - self._bars_visible + 1)
+        self._clamp_view()
+        self.update()
+
+    def dataframe(self):
+        """把已载入的K线还原成 DataFrame（离屏截图用）。"""
+        if not self._dates:
+            return None
+        cols = {"date": self._dates, "open": self._o, "high": self._h,
+                "low": self._l, "close": self._c, "volume": self._v}
+        if self._amt is not None:
+            cols["amount"] = self._amt
+        if self._pct is not None:
+            cols["pct"] = self._pct
+        if self._to is not None:
+            cols["turnover"] = self._to
+        return pd.DataFrame(cols)
 
     def _right(self):
         if self._mode == "day":
