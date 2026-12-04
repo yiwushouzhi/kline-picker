@@ -49,10 +49,38 @@
       this.layout = null;
       this.w = 0;
       this.h = 0;
+      this._szT = false;
+      this._szAttempts = 0;
       this._bind();
       this.ro = new ResizeObserver(() => this.resize());
-      this.ro.observe(canvas.parentElement || canvas);
-      this.resize();
+      this.ro.observe(canvas);
+      if (canvas.parentElement && canvas.parentElement !== canvas) {
+        this.ro.observe(canvas.parentElement);
+      }
+      window.addEventListener("resize", () => this._scheduleResize());
+      if (window.visualViewport) {
+        window.visualViewport.addEventListener("resize", () => this._scheduleResize());
+      }
+      this._scheduleResize();
+    }
+
+    // 手机（尤其微信内置浏览器）上弹层刚显示时 canvas 尺寸常为 0，
+    // 这里持续重试直到拿到真实尺寸，避免空白。
+    _scheduleResize() {
+      if (this._szT) return;
+      this._szT = true;
+      const tryOnce = () => {
+        this.resize();
+        if (!this.w || !this.h) {
+          this._szAttempts = (this._szAttempts || 0) + 1;
+          if (this._szAttempts < 24) setTimeout(tryOnce, 50);
+          else this._szT = false;
+        } else {
+          this._szAttempts = 0;
+          this._szT = false;
+        }
+      };
+      requestAnimationFrame(tryOnce);
     }
 
     setOptions(o) {
@@ -291,7 +319,7 @@
     // ---------------- 绘制入口 ----------------
     draw() {
       const ctx = this.ctx;
-      if (!this.w || !this.h) return;
+      if (!this.w || !this.h) { this._scheduleResize(); return; }
       ctx.clearRect(0, 0, this.w, this.h);
       if (this.opts.chartBg) {
         ctx.fillStyle = this.opts.chartBg;

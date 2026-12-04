@@ -1561,6 +1561,25 @@
     });
     $("dateStart").addEventListener("change", updateDateNote);
     $("dateEnd").addEventListener("change", updateDateNote);
+    ["dateStart", "dateEnd"].forEach((id) => {
+      const el = $(id);
+      el.addEventListener("click", () => openDatePicker(el));
+      el.addEventListener("focus", () => openDatePicker(el));
+    });
+    $("dpYear").addEventListener("change", (e) => { S.dp.viewY = +e.target.value; dpRenderGrid(); });
+    $("dpMonth").addEventListener("change", (e) => { S.dp.viewM = +e.target.value; dpRenderGrid(); });
+    $("dpGrid").addEventListener("click", (e) => {
+      const c = e.target.closest(".dp-cell[data-d]");
+      if (!c) return;
+      S.dp.selY = S.dp.viewY; S.dp.selM = S.dp.viewM; S.dp.selD = +c.dataset.d;
+      dpRenderGrid();
+    });
+    $("dpConfirm").addEventListener("click", dpConfirm);
+    $("dpCancel").addEventListener("click", closeDatePicker);
+    $("dpToday").addEventListener("click", dpToday);
+    $("datePicker").addEventListener("click", (e) => {
+      if (e.target === $("datePicker")) closeDatePicker();
+    });
     $("poolSel").addEventListener("change", () => {
       const custom = $("poolSel").value === "custom";
       $("exclBox").classList.toggle("hidden", custom);
@@ -1670,6 +1689,81 @@
     $("modalNew").addEventListener("keydown", (e) => {
       if (e.key === "Enter") confirmModal();
     });
+  }
+
+  // ---------- 自定义日期选择器（手机原生控件改年要翻12个月，这里直接给年份下拉） ----------
+  S.dp = { input: null, viewY: 0, viewM: 0, selY: 0, selM: 0, selD: 0 };
+
+  function dpParse(v) {
+    const m = /^(\d{4})-(\d{1,2})-(\d{1,2})$/.exec(v || "");
+    if (m) return { y: +m[1], mo: +m[2], d: +m[3] };
+    const t = S.meta && S.meta.today ? dpParse(S.meta.today) : null;
+    if (t) return t;
+    const n = new Date();
+    return { y: n.getFullYear(), mo: n.getMonth() + 1, d: n.getDate() };
+  }
+  function dpFmt(y, mo, d) {
+    return y + "-" + String(mo).padStart(2, "0") + "-" + String(d).padStart(2, "0");
+  }
+  function dpDaysInMonth(y, mo) { return new Date(y, mo, 0).getDate(); }
+
+  function openDatePicker(input) {
+    if (!$("datePicker").classList.contains("hidden") && S.dp.input === input) return;
+    if (input.disabled) return;
+    S.dp.input = input;
+    const v = dpParse(input.value);
+    S.dp.selY = v.y; S.dp.selM = v.mo; S.dp.selD = v.d;
+    S.dp.viewY = v.y; S.dp.viewM = v.mo;
+    const ys = $("dpYear"), ms = $("dpMonth");
+    const nowY = new Date().getFullYear();
+    ys.innerHTML = "";
+    for (let y = nowY - 10; y <= nowY + 1; y++) {
+      const o = document.createElement("option"); o.value = y; o.textContent = y + "年";
+      if (y === S.dp.viewY) o.selected = true;
+      ys.appendChild(o);
+    }
+    ms.innerHTML = "";
+    for (let mo = 1; mo <= 12; mo++) {
+      const o = document.createElement("option"); o.value = mo; o.textContent = mo + "月";
+      if (mo === S.dp.viewM) o.selected = true;
+      ms.appendChild(o);
+    }
+    $("dpTitle").textContent = input.id === "dateEnd" ? "选择结束日期" : "选择开始日期";
+    dpRenderGrid();
+    $("datePicker").classList.remove("hidden");
+  }
+  function closeDatePicker() { $("datePicker").classList.add("hidden"); S.dp.input = null; }
+  function dpRenderGrid() {
+    const { viewY, viewM, selY, selM, selD } = S.dp;
+    const firstDow = new Date(viewY, viewM - 1, 1).getDay();
+    const days = dpDaysInMonth(viewY, viewM);
+    const now = new Date();
+    const isToday = (d) => now.getFullYear() === viewY && now.getMonth() + 1 === viewM && now.getDate() === d;
+    const isSel = (d) => viewY === selY && viewM === selM && d === selD;
+    let html = "";
+    for (let i = 0; i < firstDow; i++) html += '<span class="dp-cell empty"></span>';
+    for (let d = 1; d <= days; d++) {
+      const cls = ["dp-cell"];
+      if (isSel(d)) cls.push("sel");
+      else if (isToday(d)) cls.push("today");
+      html += `<span class="${cls.join(" ")}" data-d="${d}">${d}</span>`;
+    }
+    $("dpGrid").innerHTML = html;
+  }
+  function dpConfirm() {
+    const d = S.dp;
+    if (d.input) {
+      d.input.value = dpFmt(d.selY, d.selM, d.selD);
+      d.input.dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    closeDatePicker();
+  }
+  function dpToday() {
+    const n = new Date();
+    S.dp.selY = n.getFullYear(); S.dp.selM = n.getMonth() + 1; S.dp.selD = n.getDate();
+    S.dp.viewY = S.dp.selY; S.dp.viewM = S.dp.selM;
+    $("dpYear").value = S.dp.viewY; $("dpMonth").value = S.dp.viewM;
+    dpRenderGrid();
   }
 
   async function init() {

@@ -82,9 +82,9 @@
           <button data-mode="range">区间</button>
         </div>
         <div class="date-row">
-          <input type="date" id="dateStart">
+          <input type="text" id="dateStart" class="date-input" readonly inputmode="none" placeholder="选择日期">
           <span id="dateTo" class="to">至</span>
-          <input type="date" id="dateEnd">
+          <input type="text" id="dateEnd" class="date-input" readonly inputmode="none" placeholder="选择日期">
         </div>
         <div id="dateNote" class="status warn"></div>
 
@@ -318,9 +318,9 @@
   <div class="chart-wrap"><canvas id="kline"></canvas></div>
   <div id="ohlcBar" class="ohlc">单指拖动平移，双指缩放；点K线看明细</div>
   <div class="chart-actions" id="chartActions">
-    <button data-act="prev">上一日</button>
+    <button data-act="prev">下一日</button>
     <button data-act="reset">重置</button>
-    <button data-act="next">下一日</button>
+    <button data-act="next">下一条</button>
   </div>
   <div id="revealInfo" class="status muted"></div>
 </div>
@@ -334,6 +334,27 @@
     <div class="modal-actions">
       <button id="modalCancel" class="link">取消</button>
       <button id="modalOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="datePicker" class="modal hidden">
+  <div class="dp-card">
+    <div class="dp-head">
+      <button id="dpCancel" class="link">取消</button>
+      <div class="dp-title" id="dpTitle">选择日期</div>
+      <button id="dpToday" class="link">今天</button>
+    </div>
+    <div class="dp-controls">
+      <select id="dpYear"></select>
+      <select id="dpMonth"></select>
+    </div>
+    <div class="dp-weekdays">
+      <span>日</span><span>一</span><span>二</span><span>三</span><span>四</span><span>五</span><span>六</span>
+    </div>
+    <div id="dpGrid" class="dp-grid"></div>
+    <div class="dp-actions">
+      <button id="dpConfirm" class="primary">确定</button>
     </div>
   </div>
 </div>

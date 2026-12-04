@@ -574,3 +574,65 @@ input[type="color"] {
   border-radius: 8px;
 }
 .field-row input[type="color"] { flex: 1; min-width: 0; }
+
+/* ---------- 自定义日期选择器 ---------- */
+.date-input {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 9px 10px;
+  font-size: 14px;
+  color: var(--text);
+  text-align: center;
+  -webkit-appearance: none;
+  appearance: none;
+  cursor: pointer;
+}
+.date-input[disabled] { opacity: .55; }
+.dp-card {
+  width: 100%;
+  max-width: 320px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 14px;
+}
+.dp-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.dp-title { font-size: 15px; font-weight: 600; }
+.dp-controls { display: flex; gap: 8px; margin-bottom: 8px; }
+.dp-controls select {
+  flex: 1;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px;
+  font-size: 14px;
+  color: var(--text);
+  outline: none;
+}
+.dp-weekdays {
+  display: grid;
+  grid-template-columns: repeat(7, 1fr);
+  text-align: center;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 4px;
+}
+.dp-grid { display: grid; grid-template-columns: repeat(7, 1fr); gap: 2px; }
+.dp-cell {
+  aspect-ratio: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  border-radius: 8px;
+  cursor: pointer;
+  color: var(--text);
+}
+.dp-cell.empty { cursor: default; }
+.dp-cell.today { color: var(--accent); font-weight: 600; }
+.dp-cell.sel { background: var(--accent); color: #fff; font-weight: 600; }
+.dp-actions { margin-top: 12px; }
+.dp-actions .primary { width: 100%; }
