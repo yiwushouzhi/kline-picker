@@ -1,4 +1,4 @@
-/* 手机版交互：筛选、结果、日K揭示、收藏夹。 */
+/* 手机版交互：筛选、AI、结果、日K/分钟/分时、收藏夹、统计、设置。 */
 (function () {
   const $ = (id) => document.getElementById(id);
 
@@ -10,8 +10,20 @@
     ],
   };
 
+  const THEME_BG = { dark: "#0f1115", light: "#ffffff", eye: "#f4f9f0" };
+  const ACCENTS = ["#e5484d", "#e8890c", "#3b82f6", "#0ea5a5", "#22a55e", "#8b5cf6"];
+  const AI_PRESETS = {
+    "DeepSeek": ["https://api.deepseek.com/chat/completions", "deepseek-chat"],
+    "OpenAI": ["https://api.openai.com/v1/chat/completions", "gpt-4o-mini"],
+    "通义千问（兼容模式）": ["https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus"],
+    "智谱 GLM": ["https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4-flash"],
+    "月之暗面 Kimi": ["https://api.moonshot.cn/v1/chat/completions", "moonshot-v1-8k"],
+    "自定义": ["", ""],
+  };
+
   const S = {
     meta: null,
+    app: null,
     job: null,
     since: 0,
     matches: [],
@@ -28,9 +40,16 @@
     current: null,
     chart: null,
     chartSeq: 0,
+    chartMode: "day",
+    overlay: null,
+    boardsLoaded: false,
     lastFolder: "",
     modalResolve: null,
     toastTimer: null,
+    stats: { job: null, polling: null, sources: [], samples: [] },
+    dateSeq: 0,
+    dateTimer: null,
+    criteria: { tags: {}, current: "" },
   };
 
   class AuthError extends Error {}
@@ -92,16 +111,78 @@
     }
   }
 
-  // ---------------- 元数据 ----------------
+  // ---------------- 元数据 / 外观 ----------------
+  const DEFAULT_APP = {
+    theme: "dark", accent: "#e5484d", density: "normal", font_size: 15,
+    chart_bg: "", up: "#e2575f", down: "#2fa88a",
+    ma_periods: [5, 10, 20, 30],
+    ma_colors: ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4"], ma_width: 1.2,
+  };
+
+  function normalizeApp(a) {
+    return Object.assign({}, DEFAULT_APP, a || {});
+  }
+
   async function loadMeta() {
     const meta = await api("/api/meta");
     S.meta = meta;
+    S.app = normalizeApp(meta.appearance);
+    S.criteria = meta.criteria || { tags: {}, current: "" };
+    applyAppearance();
     fillPresets(meta.presets || {});
     S.fav.folders = meta.folders || [];
+    fillCondFolders();
+    fillAiForm(meta.ai || {});
+    fillCriteria();
+    fillIndices(meta.indices || []);
     $("dateStart").value = meta.today;
     $("dateEnd").value = meta.today;
     setDateMode(S.dateMode);
     renderFolderChips();
+    updateDateNote();
+  }
+
+  function hexToRgba(hex, alpha) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return "rgba(229,72,77," + alpha + ")";
+    const n = parseInt(m[1], 16);
+    return "rgba(" + ((n >> 16) & 255) + "," + ((n >> 8) & 255) + "," +
+      (n & 255) + "," + alpha + ")";
+  }
+
+  function applyAppearance() {
+    const a = S.app;
+    if (!a) return;
+    document.body.className = "theme-" + a.theme + " density-" + a.density;
+    const root = document.documentElement.style;
+    root.setProperty("--accent", a.accent);
+    root.setProperty("--accent-dim", hexToRgba(a.accent, 0.16));
+    root.setProperty("--up", a.up);
+    root.setProperty("--down", a.down);
+    root.setProperty("--match", a.up);
+    root.setProperty("--font-size", (Number(a.font_size) || 15) + "px");
+    if (S.chart) S.chart.setOptions(chartOptions());
+  }
+
+  function bgIsLight(hex) {
+    const m = /^#?([0-9a-f]{6})$/i.exec(hex || "");
+    if (!m) return false;
+    const n = parseInt(m[1], 16);
+    return (0.299 * ((n >> 16) & 255) + 0.587 * ((n >> 8) & 255) +
+      0.114 * (n & 255)) > 127;
+  }
+
+  function chartOptions() {
+    const a = S.app || normalizeApp({});
+    const bg = a.chart_bg || THEME_BG[a.theme] || "";
+    return {
+      light: bgIsLight(bg),
+      chartBg: bg,
+      up: a.up, down: a.down,
+      maPeriods: a.ma_periods, maColors: a.ma_colors,
+      maWidth: Number(a.ma_width) || 1.2,
+      onBar: updateOhlc,
+    };
   }
 
   function fillPresets(presets) {
@@ -115,6 +196,37 @@
       sel.appendChild(op);
     });
     if (cur && presets[cur]) sel.value = cur;
+  }
+
+  function fillCondFolders() {
+    const sel = $("condFolder");
+    const folders = (S.fav.folders && S.fav.folders.length)
+      ? S.fav.folders : ((S.meta && S.meta.folders) || ["默认收藏夹"]);
+    const cur = sel.value;
+    sel.innerHTML = "";
+    folders.forEach((f) => {
+      const op = document.createElement("option");
+      op.value = f;
+      op.textContent = f;
+      sel.appendChild(op);
+    });
+    if (cur && folders.includes(cur)) sel.value = cur;
+  }
+
+  function fillIndices(indices) {
+    S.boardsLoaded = false;
+    const sel = $("chartOverlay");
+    sel.innerHTML = '<option value="">不叠加</option>';
+    (indices || []).forEach((it) => {
+      const op = document.createElement("option");
+      op.value = "index|" + it.code + "|" + it.name + "|" + it.secid;
+      op.textContent = "指数：" + it.name;
+      sel.appendChild(op);
+    });
+    const op = document.createElement("option");
+    op.value = "__boards__";
+    op.textContent = "板块：加载列表…";
+    sel.appendChild(op);
   }
 
   function setDateMode(mode) {
@@ -139,6 +251,39 @@
       to.classList.remove("hidden");
       if (!en.value) en.value = today;
     }
+    updateDateNote();
+  }
+
+  function updateDateNote() {
+    clearTimeout(S.dateTimer);
+    S.dateTimer = setTimeout(doDateNote, 350);
+  }
+
+  async function doDateNote() {
+    const box = $("dateNote");
+    if (!S.meta) { box.textContent = ""; return; }
+    let list;
+    if (S.dateMode === "today") {
+      list = [S.meta.today];
+    } else {
+      list = [ $("dateStart").value ];
+      if (S.dateMode === "range") list.push($("dateEnd").value);
+    }
+    const dates = [...new Set(list.filter(Boolean))];
+    if (!dates.length) { box.textContent = ""; return; }
+    const seq = ++S.dateSeq;
+    const parts = [];
+    for (const d of dates) {
+      try {
+        const r = await api("/api/trade?date=" + encodeURIComponent(d));
+        if (seq !== S.dateSeq) return;
+        if (r.open === false) parts.push(d + " " + (r.reason || "休市"));
+      } catch (e) {
+        if (e instanceof AuthError) return;
+      }
+    }
+    if (seq !== S.dateSeq) return;
+    box.textContent = parts.length ? (parts.join("　") + "，筛选结果可能为空") : "";
   }
 
   // ---------------- 筛选 ----------------
@@ -176,7 +321,7 @@
     return { mode: "all", exclude: excl };
   }
 
-  async function startScreen() {
+  async function startScreen(noFix) {
     if (S.polling) {
       stopScreen();
       return;
@@ -218,7 +363,19 @@
       S.job = r.job;
       S.polling = setInterval(pollScreen, 800);
     } catch (e) {
-      if (!(e instanceof AuthError)) toast(e.message);
+      if (!(e instanceof AuthError)) {
+        const canFix = !noFix && S.meta && S.meta.ai && S.meta.ai.key &&
+          /条件|JSON|expr|rule|语法/i.test(e.message);
+        if (canFix && confirm("条件有误：" + e.message + "\n\n是否让 AI 自动纠错？")) {
+          const ok = await aiFix(spec, e.message);
+          if (ok) {
+            resetScanButton();
+            updateDateNote();
+            return;
+          }
+        }
+        toast(e.message);
+      }
       resetScanButton();
     }
   }
@@ -342,10 +499,18 @@
     renderResults();
   }
 
+  function linkedFolder(spec) {
+    const f = spec && spec.fav_folder;
+    const folders = (S.fav.folders && S.fav.folders.length)
+      ? S.fav.folders : ((S.meta && S.meta.folders) || []);
+    return f && folders.includes(f) ? f : "";
+  }
+
   async function favoriteSelected() {
     const idxs = [...S.selRes].sort((a, b) => a - b);
     if (!idxs.length) { toast("请先选择个股"); return; }
-    const folder = await askFolder("收藏所选个股");
+    let folder = linkedFolder(S.pattern);
+    if (!folder) folder = await askFolder("收藏所选个股");
     if (!folder) return;
     const pname = S.pattern ? S.pattern.name : "自定义条件";
     let ok = 0, dup = 0;
@@ -378,12 +543,156 @@
     toast("已从结果中移除");
   }
 
+  // ---------------- 条件管理 ----------------
+  async function saveCondition() {
+    const spec = readPattern();
+    if (!spec) return;
+    const folder = $("condFolder").value || "默认收藏夹";
+    try {
+      const r = await api("/api/patterns/save", {
+        method: "POST",
+        body: JSON.stringify({
+          name: spec.name, pattern: spec, fav_folder: folder,
+          description: $("edDesc").value.trim(),
+          interpret: $("edInterpret").value.trim(),
+        }),
+      });
+      if (S.meta) S.meta.presets = r.presets || {};
+      fillPresets(r.presets || {});
+      $("presetSel").value = spec.name;
+      toast(`条件已保存：${spec.name}`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  async function deleteCondition() {
+    const name = $("presetSel").value;
+    if (!name) { toast("请先选择已存条件"); return; }
+    if (!confirm(`删除已存条件「${name}」？`)) return;
+    try {
+      const r = await api("/api/patterns/delete", {
+        method: "POST", body: JSON.stringify({ name }),
+      });
+      if (S.meta) S.meta.presets = r.presets || {};
+      fillPresets(r.presets || {});
+      toast(`已删除条件：${name}`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  function onPresetSelected() {
+    const name = $("presetSel").value;
+    if (!name || !S.meta) return;
+    const spec = (S.meta.presets || {})[name];
+    if (!spec) return;
+    $("condName").value = spec.name || name;
+    $("dslText").value = JSON.stringify(spec, null, 2);
+    $("edDesc").value = spec.description || "";
+    $("edInterpret").value = spec.interpret || "";
+    $("btnGenerate").disabled = !$("edDesc").value.trim() && !$("edInterpret").value.trim();
+    if (spec.fav_folder && [...$("condFolder").options].some((o) => o.value === spec.fav_folder)) {
+      $("condFolder").value = spec.fav_folder;
+    }
+  }
+
+  // ---------------- AI ----------------
+  async function onInterpret() {
+    const desc = $("edDesc").value.trim();
+    if (!desc) { toast("请先输入形态描述"); return; }
+    if (!S.meta || !S.meta.ai || !S.meta.ai.key) {
+      toast("请先在设置里填写 AI API Key");
+      switchTab("settings");
+      return;
+    }
+    $("btnInterpret").disabled = true;
+    $("btnInterpret").textContent = "梳理中…";
+    try {
+      const r = await api("/api/ai/interpret", {
+        method: "POST", body: JSON.stringify({ description: desc }),
+      });
+      $("edInterpret").value = r.text || "";
+      $("btnGenerate").disabled = !$("edInterpret").value.trim();
+      toast("条件已梳理，可修改后生成公式");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    } finally {
+      $("btnInterpret").disabled = false;
+      $("btnInterpret").textContent = "① 条件梳理（AI）";
+    }
+  }
+
+  function currentCriteria() {
+    const tags = S.criteria.tags || {};
+    const cur = S.criteria.current;
+    if (cur && tags[cur] != null) return tags[cur];
+    const first = Object.keys(tags)[0];
+    return first ? tags[first] : "";
+  }
+
+  async function onGenerate() {
+    const desc = $("edDesc").value.trim();
+    const confirmed = $("edInterpret").value.trim();
+    if (!desc && !confirmed) { toast("请先输入形态描述或梳理条件"); return; }
+    if (!S.meta || !S.meta.ai || !S.meta.ai.key) {
+      toast("请先在设置里填写 AI API Key");
+      switchTab("settings");
+      return;
+    }
+    $("btnGenerate").disabled = true;
+    $("btnGenerate").textContent = "生成中…";
+    try {
+      const r = await api("/api/ai/generate", {
+        method: "POST",
+        body: JSON.stringify({
+          description: desc, confirmed, criteria: currentCriteria(),
+        }),
+      });
+      if (r.pattern) {
+        if (!r.pattern.name && $("condName").value.trim()) r.pattern.name = $("condName").value.trim();
+        $("dslText").value = JSON.stringify(r.pattern, null, 2);
+        if (r.pattern.name) $("condName").value = r.pattern.name;
+        toast(r.warning || (r.auto_fixed ? "已生成并自动纠错，可保存" : "公式已生成，可保存"));
+      }
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    } finally {
+      $("btnGenerate").disabled = false;
+      $("btnGenerate").textContent = "② 生成公式";
+    }
+  }
+
+  async function aiFix(spec, error) {
+    if (!S.meta || !S.meta.ai || !S.meta.ai.key) return false;
+    try {
+      const r = await api("/api/ai/fix", {
+        method: "POST",
+        body: JSON.stringify({
+          description: $("edDesc").value.trim(),
+          bad: JSON.stringify(spec, null, 2),
+          error,
+        }),
+      });
+      if (r.pattern) {
+        $("dslText").value = JSON.stringify(r.pattern, null, 2);
+        if (r.pattern.name) $("condName").value = r.pattern.name;
+        toast("AI 纠错完成，请重新点「开始筛选」");
+        return true;
+      }
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+    return false;
+  }
+
   // ---------------- 收藏夹 ----------------
   async function loadFavorites() {
     const r = await api("/api/favorites");
     S.fav = { folders: r.folders || [], items: r.items || [] };
     if (S.meta) S.meta.folders = S.fav.folders;
     if (S.folder && !S.fav.folders.includes(S.folder)) S.folder = "";
+    fillCondFolders();
     renderFolderChips();
     renderFavList();
   }
@@ -412,10 +721,9 @@
   }
 
   function visibleFavItems() {
-    const list = S.fav.items
+    return S.fav.items
       .map((it, i) => ({ it, i }))
       .filter(({ it }) => !S.folder || it.folder === S.folder);
-    return list;
   }
 
   function renderFavList() {
@@ -457,7 +765,6 @@
       tag.className = "tag";
       tag.textContent = it.pattern_name || "";
       if (it.pattern_name) main.appendChild(tag);
-
       row.appendChild(main);
 
       const date = document.createElement("span");
@@ -485,6 +792,77 @@
     S.manageFav = !S.manageFav;
     if (!S.manageFav) S.selFav.clear();
     renderFavList();
+  }
+
+  async function newFolder() {
+    const name = (prompt("新建收藏夹名称") || "").trim();
+    if (!name) return;
+    try {
+      await api("/api/favorites/folder", {
+        method: "POST", body: JSON.stringify({ name }),
+      });
+      S.folder = name;
+      await loadFavorites();
+      toast(`已新建收藏夹「${name}」`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  async function renameFolder() {
+    if (!S.folder) { toast("请先选择一个收藏夹"); return; }
+    const name = (prompt("新名称", S.folder) || "").trim();
+    if (!name || name === S.folder) return;
+    try {
+      await api("/api/favorites/folder/rename", {
+        method: "POST", body: JSON.stringify({ old: S.folder, new: name }),
+      });
+      S.folder = name;
+      await loadFavorites();
+      toast(`已重命名为「${name}」`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  async function deleteFolder() {
+    if (!S.folder) { toast("请先选择一个收藏夹"); return; }
+    const n = S.fav.items.filter((it) => it.folder === S.folder).length;
+    if (!confirm(`删除收藏夹「${S.folder}」及其中 ${n} 条收藏？`)) return;
+    try {
+      const r = await api("/api/favorites/folder/delete", {
+        method: "POST", body: JSON.stringify({ name: S.folder }),
+      });
+      S.folder = "";
+      await loadFavorites();
+      toast(`已删除收藏夹，移除 ${r.removed} 条`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  async function moveSelectedFavorites() {
+    const idxs = [...S.selFav];
+    if (!idxs.length) { toast("请先选择收藏"); return; }
+    const folder = await askFolder("移动到收藏夹");
+    if (!folder) return;
+    const keys = idxs.map((i) => {
+      const it = S.fav.items[i];
+      return {
+        code: it.code, date: it.date,
+        pattern_name: it.pattern_name || "", folder: it.folder || "",
+      };
+    });
+    try {
+      const r = await api("/api/favorites/move", {
+        method: "POST", body: JSON.stringify({ keys, folder }),
+      });
+      S.selFav.clear();
+      await loadFavorites();
+      toast(`已移动 ${r.moved} 条到「${folder}」`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
   }
 
   async function deleteSelectedFavorites() {
@@ -552,6 +930,7 @@
         });
         S.fav.folders = r.folders || S.fav.folders;
         if (S.meta) S.meta.folders = S.fav.folders;
+        fillCondFolders();
         renderFolderChips();
       } catch (e) {
         if (!(e instanceof AuthError)) toast(e.message);
@@ -570,22 +949,13 @@
     $("chartSheet").classList.remove("hidden");
     $("ohlcBar").textContent = "正在加载K线…";
     $("revealInfo").textContent = "";
-    const seq = ++S.chartSeq;
-    if (!S.chart) S.chart = new KChart($("kline"), { onBar: updateOhlc });
+    S.chartMode = "day";
+    syncChartModeButtons();
+    if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
     requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
-    api("/api/kline?code=" + encodeURIComponent(item.code) +
-        "&name=" + encodeURIComponent(item.name || "") +
-        "&date=" + encodeURIComponent(item.date))
-      .then((d) => {
-        if (seq !== S.chartSeq) return;
-        d.reveal_after = (S.meta && S.meta.reveal_after) || 5;
-        S.chart.setData(d);
-        updateRevealInfo();
-      })
-      .catch((e) => {
-        if (seq !== S.chartSeq) return;
-        if (!(e instanceof AuthError)) $("ohlcBar").textContent = "加载失败：" + e.message;
-      });
+    if (!S.boardsLoaded) loadBoards();
+    renderLegend();
+    loadChart();
   }
 
   function closeChart() {
@@ -594,14 +964,169 @@
     S.current = null;
   }
 
+  function syncChartModeButtons() {
+    document.querySelectorAll("#chartModes button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.mode === S.chartMode);
+    });
+    $("chartActions").classList.toggle("hidden", S.chartMode !== "day");
+  }
+
+  function loadChart() {
+    const item = S.current;
+    if (!item) return;
+    const seq = ++S.chartSeq;
+    const base = "code=" + encodeURIComponent(item.code) +
+      "&name=" + encodeURIComponent(item.name || "") +
+      "&date=" + encodeURIComponent(item.date);
+    let url;
+    if (S.chartMode === "day") {
+      url = "/api/kline?" + base +
+        "&mas=" + encodeURIComponent((S.app.ma_periods || []).join(","));
+      if (S.overlay && S.overlay.secid) {
+        url += "&overlay_secid=" + encodeURIComponent(S.overlay.secid) +
+          "&overlay_code=" + encodeURIComponent(S.overlay.code) +
+          "&overlay_name=" + encodeURIComponent(S.overlay.name) +
+          "&overlay_kind=" + encodeURIComponent(S.overlay.kind);
+      }
+    } else if (S.chartMode === "trend") {
+      url = "/api/kline/min?" + base + "&klt=trend";
+    } else {
+      url = "/api/kline/min?" + base + "&klt=" + encodeURIComponent(S.chartMode);
+    }
+    api(url).then((d) => {
+      if (seq !== S.chartSeq) return;
+      if (S.chartMode === "day") {
+        d.reveal_after = (S.meta && S.meta.reveal_after) || 5;
+        S.chart.setOptions(chartOptions());
+        S.chart.setData(d);
+        renderLegend(d.mas, d.overlay);
+      } else {
+        if (d.mode && d.mode !== "trend") {
+          const want = d.mode === "min5" ? "5" : "1";
+          if (want !== S.chartMode) {
+            S.chartMode = want;
+            syncChartModeButtons();
+          }
+        }
+        S.chart.setOptions(chartOptions());
+        S.chart.setIntraday(d);
+        renderLegend([], null);
+        if (d.note) toast(d.note);
+      }
+      updateRevealInfo();
+    }).catch((e) => {
+      if (seq !== S.chartSeq) return;
+      if (!(e instanceof AuthError)) $("ohlcBar").textContent = "加载失败：" + e.message;
+    });
+  }
+
+  function renderLegend(mas, overlay) {
+    const box = $("chartLegend");
+    box.innerHTML = "";
+    if (S.chartMode === "day") {
+      const periods = mas && mas.length ? mas : (S.app.ma_periods || []);
+      periods.forEach((p, i) => {
+        const sp = document.createElement("span");
+        const color = (S.app.ma_colors || [])[i] || "#9aa4b2";
+        sp.style.color = color;
+        sp.innerHTML = `<i></i>MA${p}`;
+        box.appendChild(sp);
+      });
+      if (overlay && overlay.name) {
+        const sp = document.createElement("span");
+        sp.style.color = "#ffb300";
+        sp.textContent = "叠加 " + overlay.name;
+        box.appendChild(sp);
+      }
+    } else if (S.chartMode === "trend") {
+      const a = document.createElement("span");
+      a.style.color = "#6cb6ff";
+      a.textContent = "价格";
+      const b = document.createElement("span");
+      b.style.color = "#e6c07b";
+      b.textContent = "均价";
+      box.appendChild(a);
+      box.appendChild(b);
+    } else {
+      const a = document.createElement("span");
+      a.style.color = S.app.up;
+      a.textContent = (S.chartMode === "1" ? "1分钟" : "5分钟") + "K";
+      box.appendChild(a);
+    }
+  }
+
+  async function loadBoards() {
+    try {
+      const r = await api("/api/boards");
+      const sel = $("chartOverlay");
+      const old = sel.querySelector('option[value="__boards__"]');
+      if (old) old.remove();
+      (r.boards || []).forEach((b) => {
+        const op = document.createElement("option");
+        op.value = "board|" + b.code + "|" + b.name + "|90." + b.code;
+        op.textContent = "板块：" + b.name;
+        sel.appendChild(op);
+      });
+      S.boardsLoaded = true;
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast("板块列表加载失败");
+    }
+  }
+
+  function onOverlayChanged() {
+    const v = $("chartOverlay").value;
+    if (v === "__boards__") {
+      $("chartOverlay").value = "";
+      S.overlay = null;
+      loadBoards().then(() => {
+        toast("板块列表已加载，请再选择板块");
+      });
+      return;
+    }
+    if (!v) {
+      S.overlay = null;
+    } else {
+      const p = v.split("|");
+      S.overlay = { kind: p[0], code: p[1], name: p[2], secid: p[3] };
+    }
+    if (S.chartMode !== "day") {
+      if (S.overlay) toast("叠加仅用于日K，已保存选择");
+      return;
+    }
+    loadChart();
+  }
+
+  function onChartMode(mode) {
+    if (S.chartMode === mode) return;
+    S.chartMode = mode;
+    syncChartModeButtons();
+    renderLegend();
+    loadChart();
+  }
+
   function updateOhlc(d, idx) {
     const bar = $("ohlcBar");
     if (!d || idx == null || idx < 0 || idx >= d.dates.length) {
       bar.textContent = "单指拖动平移，双指缩放；点K线看明细";
       return;
     }
+    if (d.mode === "trend") {
+      const c = d.close[idx];
+      const prev = d.prev_close;
+      const pct = (c != null && prev) ? (c / prev - 1) * 100 : null;
+      const cls = pct == null ? "" : (pct >= 0 ? "u" : "d");
+      const sign = pct == null ? "" : (pct >= 0 ? "+" : "");
+      bar.innerHTML =
+        `<b>${d.dates[idx]}</b>　价 <span class="${cls}">${fmt(c)}</span>` +
+        (d.avg && d.avg[idx] != null ? `　均 ${fmt(d.avg[idx])}` : "") +
+        (pct == null ? "" : `　<span class="${cls}">${sign}${pct.toFixed(2)}%</span>`);
+      return;
+    }
     const o = d.open[idx], h = d.high[idx], l = d.low[idx], c = d.close[idx];
-    const pct = d.pct && d.pct[idx] != null ? d.pct[idx] : null;
+    let pct = d.pct && d.pct[idx] != null ? d.pct[idx] : null;
+    if (pct == null && idx > 0 && d.close[idx - 1]) {
+      pct = (c / d.close[idx - 1] - 1) * 100;
+    }
     const cls = pct == null ? "" : (pct >= 0 ? "u" : "d");
     const sign = pct == null ? "" : (pct >= 0 ? "+" : "");
     const vol = d.volume[idx];
@@ -621,6 +1146,14 @@
     if (!S.chart) return;
     const st = S.chart.state();
     if (!st) return;
+    if (st.intraday) {
+      const name = st.mode === "trend" ? "分时" : (st.mode === "min1" ? "1分钟" : "5分钟");
+      $("revealInfo").textContent = `${name} · 共 ${st.count} 根 · 右缘 ${st.date}` +
+        (st.note ? ` · ${st.note}` : "");
+      $("chartActions").classList.add("hidden");
+      return;
+    }
+    $("chartActions").classList.remove("hidden");
     $("revealInfo").textContent =
       `命中日 ${st.matchDate} · 已揭示到 ${st.date} · ` +
       `命中后第 ${st.revealEnd - st.matchIdx} 根（共 ${st.last - st.matchIdx} 根）`;
@@ -633,16 +1166,17 @@
   async function favoriteCurrent() {
     const item = S.current;
     if (!item) return;
-    const folder = await askFolder("收藏到");
+    let folder = linkedFolder(item.pattern);
+    if (!folder) folder = await askFolder("收藏到");
     if (!folder) return;
     const pname = item.pattern_name
-      || (S.pattern && S.pattern.name) || "自定义条件";
+      || (item.pattern && item.pattern.name) || "自定义条件";
     try {
       const r = await api("/api/favorites/add", {
         method: "POST",
         body: JSON.stringify({
           code: item.code, name: item.name, date: item.date,
-          pattern_name: pname, pattern: item.pattern || S.pattern || null,
+          pattern_name: pname, pattern: item.pattern || null,
           folder,
         }),
       });
@@ -653,35 +1187,362 @@
     }
   }
 
-  // ---------------- 条件保存 ----------------
-  async function saveCondition() {
-    const spec = readPattern();
-    if (!spec) return;
-    const folder = (S.fav.folders && S.fav.folders[0]) || "默认收藏夹";
+  function usePattern(spec) {
+    if (!spec) { toast("该条没有保存条件"); return; }
+    $("condName").value = spec.name || "";
+    $("dslText").value = JSON.stringify(spec, null, 2);
+    $("edDesc").value = spec.description || "";
+    $("edInterpret").value = spec.interpret || "";
+    $("btnGenerate").disabled = !$("edDesc").value.trim() && !$("edInterpret").value.trim();
+    if (spec.fav_folder) {
+      const has = [...$("condFolder").options].some((o) => o.value === spec.fav_folder);
+      if (has) $("condFolder").value = spec.fav_folder;
+    }
+    closeChart();
+    switchTab("screen");
+    toast(`已载入条件「${spec.name || ""}」，可直接开始筛选`);
+  }
+
+  // ---------------- AI 统计 ----------------
+  async function refreshStatsSources() {
     try {
-      const r = await api("/api/patterns/save", {
+      await loadFavorites();
+    } catch (e) {
+      if (e instanceof AuthError) return;
+    }
+    const sources = [];
+    const resSamples = S.matches.map((m) => ({
+      code: m.code, name: m.name, date: m.date,
+    }));
+    sources.push({ key: "results", label: `筛选结果（${resSamples.length}）`, samples: resSamples });
+    S.fav.folders.forEach((f) => {
+      const samples = S.fav.items
+        .filter((it) => it.folder === f)
+        .map((it) => ({ code: it.code, name: it.name, date: it.date }));
+      sources.push({ key: "fav:" + f, label: `收藏夹：${f}（${samples.length}）`, samples });
+    });
+    S.stats.sources = sources;
+    const sel = $("statsSource");
+    const prev = sel.value;
+    sel.innerHTML = "";
+    sources.forEach((s) => {
+      const op = document.createElement("option");
+      op.value = s.key;
+      op.textContent = s.label;
+      sel.appendChild(op);
+    });
+    let idx = sources.findIndex((s) => s.key === prev);
+    if (idx < 0) idx = sources.findIndex((s) => s.samples.length);
+    sel.selectedIndex = idx < 0 ? 0 : idx;
+    updateStatsSample();
+  }
+
+  function currentStatsSource() {
+    const key = $("statsSource").value;
+    return S.stats.sources.find((s) => s.key === key) || null;
+  }
+
+  function updateStatsSample() {
+    const src = currentStatsSource();
+    const n = src ? src.samples.length : 0;
+    const cap = (S.meta && S.meta.stats_max) || 80;
+    $("statsSample").textContent = n > cap
+      ? `已选 ${n} 只样本（统计时取前 ${cap} 只）`
+      : `已选 ${n} 只样本`;
+  }
+
+  function setStatsBusy(busy) {
+    $("btnStatsOrganize").disabled = busy;
+    $("btnStatsRun").disabled = busy;
+    $("btnStatsOrganize").textContent = busy ? "处理中…" : "整理要求";
+    $("btnStatsRun").textContent = busy ? "统计中…" : "开始统计";
+  }
+
+  async function startStats(mode) {
+    if (S.stats.polling) return;
+    const src = currentStatsSource();
+    const samples = src ? src.samples : [];
+    if (!samples.length) { toast("请选择有样本的来源"); return; }
+    if (!S.meta || !S.meta.ai || !S.meta.ai.key) {
+      toast("请先在设置里填写 AI API Key");
+      switchTab("settings");
+      return;
+    }
+    const req = $("statsReq").value.trim();
+    const organized = $("statsOrganized").value.trim();
+    if (mode === "organize" && !req) { toast("请先填写统计要求"); return; }
+    if (mode === "run" && !req && !organized) { toast("请先填写统计要求或让 AI 整理"); return; }
+    setStatsBusy(true);
+    $("statsStatus").textContent = "正在提交…";
+    $("statsBar").classList.remove("hidden");
+    $("statsBarIn").style.width = "0%";
+    if (mode === "run") $("statsConclusion").value = "";
+    try {
+      const r = await api(mode === "organize" ? "/api/stats/organize" : "/api/stats/run", {
         method: "POST",
-        body: JSON.stringify({
-          name: spec.name, pattern: spec, fav_folder: folder,
-          description: spec.description || "", interpret: spec.interpret || "",
-        }),
+        body: JSON.stringify({ requirement: req, organized, samples }),
       });
-      fillPresets(r.presets || {});
-      $("presetSel").value = spec.name;
-      toast(`条件已保存：${spec.name}`);
+      S.stats.job = r.job;
+      S.stats.polling = setInterval(pollStats, 800);
+    } catch (e) {
+      setStatsBusy(false);
+      $("statsBar").classList.add("hidden");
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  async function pollStats() {
+    if (!S.stats.job || !S.stats.polling) return;
+    try {
+      const r = await api("/api/stats?job=" + encodeURIComponent(S.stats.job));
+      const pct = r.total ? Math.min(100, Math.round(r.done / r.total * 100)) : 0;
+      $("statsBarIn").style.width = pct + "%";
+      let txt = r.status || "";
+      if (r.total) txt += `　${r.done}/${r.total}`;
+      $("statsStatus").textContent = txt;
+      if (r.text) {
+        if (r.mode === "organize") $("statsOrganized").value = r.text;
+        else $("statsConclusion").value = r.text;
+      }
+      if (!r.running) {
+        clearInterval(S.stats.polling);
+        S.stats.polling = null;
+        S.stats.job = null;
+        setStatsBusy(false);
+        $("statsBar").classList.add("hidden");
+        if (r.error) toast(r.error);
+        else toast(r.mode === "organize" ? "统计要求已整理" : "统计完成");
+      }
+    } catch (e) {
+      clearInterval(S.stats.polling);
+      S.stats.polling = null;
+      S.stats.job = null;
+      setStatsBusy(false);
+      $("statsBar").classList.add("hidden");
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  // ---------------- 设置 ----------------
+  function fillAiForm(conf) {
+    const sel = $("aiProvider");
+    sel.innerHTML = "";
+    Object.keys(AI_PRESETS).forEach((name) => {
+      const op = document.createElement("option");
+      op.value = name;
+      op.textContent = name;
+      sel.appendChild(op);
+    });
+    const provider = conf.provider && AI_PRESETS[conf.provider] ? conf.provider : "DeepSeek";
+    sel.value = provider;
+    $("aiBaseUrl").value = conf.base_url || AI_PRESETS[provider][0];
+    $("aiModel").value = conf.model || AI_PRESETS[provider][1];
+    $("aiKey").value = conf.key || "";
+  }
+
+  async function saveAi() {
+    const body = {
+      ai: {
+        provider: $("aiProvider").value,
+        base_url: $("aiBaseUrl").value.trim(),
+        model: $("aiModel").value.trim(),
+        key: $("aiKey").value.trim(),
+      },
+    };
+    try {
+      const r = await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+      if (S.meta) S.meta.ai = r.ai;
+      toast("AI 设置已保存");
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message);
     }
   }
 
+  function onAiProvider() {
+    const p = $("aiProvider").value;
+    const pre = AI_PRESETS[p];
+    if (!pre || p === "自定义") return;
+    $("aiBaseUrl").value = pre[0];
+    $("aiModel").value = pre[1];
+  }
+
+  function fillCriteria() {
+    const sel = $("critSel");
+    sel.innerHTML = "";
+    Object.keys(S.criteria.tags || {}).forEach((name) => {
+      const op = document.createElement("option");
+      op.value = name;
+      op.textContent = name;
+      sel.appendChild(op);
+    });
+    if (S.criteria.current && [...sel.options].some((o) => o.value === S.criteria.current)) {
+      sel.value = S.criteria.current;
+    }
+    $("critText").value = (S.criteria.tags || {})[sel.value] || "";
+  }
+
+  function onCritSelected() {
+    $("critText").value = (S.criteria.tags || {})[$("critSel").value] || "";
+  }
+
+  async function saveCriteria(tags, current) {
+    try {
+      const r = await api("/api/settings", {
+        method: "POST",
+        body: JSON.stringify({ criteria: { tags, current } }),
+      });
+      S.criteria = r.criteria || { tags: tags, current: current };
+      fillCriteria();
+      toast("选图标准已保存");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  function addCriteriaTag() {
+    const name = $("critNew").value.trim();
+    if (!name) { toast("请输入标签名称"); return; }
+    const tags = Object.assign({}, S.criteria.tags || {});
+    tags[name] = $("critText").value.trim();
+    $("critNew").value = "";
+    saveCriteria(tags, name);
+  }
+
+  function delCriteriaTag() {
+    const name = $("critSel").value;
+    if (!name) return;
+    const tags = Object.assign({}, S.criteria.tags || {});
+    delete tags[name];
+    const current = Object.keys(tags)[0] || "";
+    saveCriteria(tags, current);
+  }
+
+  function saveCriteriaCurrent() {
+    const name = $("critSel").value;
+    const tags = Object.assign({}, S.criteria.tags || {});
+    if (!name) {
+      if (!Object.keys(tags).length) { toast("请先新增标签"); return; }
+    }
+    tags[name] = $("critText").value.trim();
+    saveCriteria(tags, name);
+  }
+
+  function renderAccentChips() {
+    const box = $("accentChips");
+    box.innerHTML = "";
+    ACCENTS.forEach((color) => {
+      const b = document.createElement("button");
+      b.className = "accent-chip" + (S.app.accent === color ? " on" : "");
+      b.style.background = color;
+      b.title = color;
+      b.addEventListener("click", () => {
+        S.app.accent = color;
+        renderAccentChips();
+        applyAppearance();
+      });
+      box.appendChild(b);
+    });
+  }
+
+  function fillAppearanceForm() {
+    const a = S.app;
+    $("themeSel").value = a.theme;
+    $("densitySel").value = a.density;
+    $("fontSize").value = a.font_size || 15;
+    $("chartBg").value = a.chart_bg || "";
+    $("upColor").value = a.up;
+    $("downColor").value = a.down;
+    $("maPeriods").value = (a.ma_periods || []).join(",");
+    $("maColors").value = (a.ma_colors || []).join(",");
+    $("maWidth").value = a.ma_width;
+    renderAccentChips();
+  }
+
+  async function saveAppearance() {
+    const periods = ($("maPeriods").value || "")
+      .split(/[,\s，]+/).map((x) => parseInt(x, 10))
+      .filter((x) => x > 0).slice(0, 6);
+    const colors = ($("maColors").value || "")
+      .split(/[,\s，]+/).filter(Boolean);
+    const ps = periods.length ? periods : [5, 10, 20, 30];
+    while (colors.length < ps.length) colors.push("#9aa4b2");
+    const width = parseFloat($("maWidth").value) || 1.2;
+    const body = {
+      appearance: {
+        theme: $("themeSel").value,
+        accent: S.app.accent,
+        density: $("densitySel").value,
+        font_size: parseInt($("fontSize").value, 10) || 15,
+        chart_bg: $("chartBg").value.trim(),
+        up: $("upColor").value.trim() || "#e2575f",
+        down: $("downColor").value.trim() || "#2fa88a",
+        ma_periods: ps,
+        ma_colors: colors.slice(0, ps.length),
+        ma_width: Math.min(5, Math.max(0.5, width)),
+      },
+    };
+    try {
+      const r = await api("/api/settings", { method: "POST", body: JSON.stringify(body) });
+      S.app = normalizeApp(r.appearance);
+      applyAppearance();
+      fillAppearanceForm();
+      if (S.current) loadChart();
+      toast("外观已保存");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
+  function resetAppearance() {
+    S.app = normalizeApp({});
+    fillAppearanceForm();
+    applyAppearance();
+    saveAppearance();
+  }
+
+  function exportData() {
+    window.location.href = "/api/data/export";
+  }
+
+  function importData() {
+    $("importFile").value = "";
+    $("importFile").click();
+  }
+
+  async function onImportFile() {
+    const file = $("importFile").files && $("importFile").files[0];
+    if (!file) return;
+    try {
+      const text = await file.text();
+      const data = JSON.parse(text);
+      const r = await api("/api/data/import", {
+        method: "POST", body: JSON.stringify({ data }),
+      });
+      await loadMeta();
+      await loadFavorites();
+      refreshStatsSources();
+      toast(`导入完成：收藏 ${r.imported.favorites} 条，条件 ${r.imported.patterns} 个`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast("导入失败：" + e.message);
+    }
+  }
+
   // ---------------- 视图切换 ----------------
   function switchTab(which) {
-    const isScreen = which === "screen";
-    $("viewScreen").classList.toggle("hidden", !isScreen);
-    $("viewFav").classList.toggle("hidden", isScreen);
-    $("tabScreen").classList.toggle("on", isScreen);
-    $("tabFav").classList.toggle("on", !isScreen);
-    if (!isScreen) loadFavorites().catch(() => {});
+    const tabs = ["screen", "fav", "stats", "settings"];
+    tabs.forEach((t) => {
+      const view = $("view" + t.charAt(0).toUpperCase() + t.slice(1));
+      if (view) view.classList.toggle("hidden", t !== which);
+      const btn = $("tab" + t.charAt(0).toUpperCase() + t.slice(1));
+      if (btn) btn.classList.toggle("on", t === which);
+    });
+    if (which === "fav") loadFavorites().catch(() => {});
+    if (which === "stats") refreshStatsSources().catch(() => {});
+    if (which === "settings") {
+      fillAiForm((S.meta && S.meta.ai) || {});
+      fillCriteria();
+      fillAppearanceForm();
+    }
   }
 
   // ---------------- 绑定 ----------------
@@ -698,26 +1559,32 @@
     document.querySelectorAll("#dateMode button").forEach((b) => {
       b.addEventListener("click", () => setDateMode(b.dataset.mode));
     });
+    $("dateStart").addEventListener("change", updateDateNote);
+    $("dateEnd").addEventListener("change", updateDateNote);
     $("poolSel").addEventListener("change", () => {
       const custom = $("poolSel").value === "custom";
       $("exclBox").classList.toggle("hidden", custom);
       $("codesInput").classList.toggle("hidden", !custom);
     });
-    $("presetSel").addEventListener("change", () => {
-      const name = $("presetSel").value;
-      if (!name || !S.meta) return;
-      const spec = (S.meta.presets || {})[name];
-      if (!spec) return;
-      $("condName").value = spec.name || name;
-      $("dslText").value = JSON.stringify(spec, null, 2);
+    $("presetSel").addEventListener("change", onPresetSelected);
+    $("btnAiFold").addEventListener("click", () => {
+      const body = $("aiBody");
+      const hidden = body.classList.toggle("hidden");
+      $("btnAiFold").textContent = hidden ? "展开" : "收起";
     });
     $("btnCondFold").addEventListener("click", () => {
       const body = $("condBody");
       const hidden = body.classList.toggle("hidden");
       $("btnCondFold").textContent = hidden ? "展开" : "收起";
     });
+    $("btnInterpret").addEventListener("click", onInterpret);
+    $("btnGenerate").addEventListener("click", onGenerate);
+    $("edDesc").addEventListener("input", () => {
+      $("btnGenerate").disabled = !$("edDesc").value.trim() && !$("edInterpret").value.trim();
+    });
     $("btnSaveCond").addEventListener("click", saveCondition);
-    $("btnScan").addEventListener("click", startScreen);
+    $("btnDelCond").addEventListener("click", deleteCondition);
+    $("btnScan").addEventListener("click", () => startScreen(false));
 
     $("btnManageRes").addEventListener("click", toggleResManage);
     $("resAll").addEventListener("change", () => {
@@ -729,6 +1596,9 @@
     $("btnDelSel").addEventListener("click", removeSelectedResults);
 
     $("btnManageFav").addEventListener("click", toggleFavManage);
+    $("btnNewFolder").addEventListener("click", newFolder);
+    $("btnRenameFolder").addEventListener("click", renameFolder);
+    $("btnDelFolder").addEventListener("click", deleteFolder);
     $("favAll").addEventListener("change", () => {
       S.selFav.clear();
       if ($("favAll").checked) {
@@ -736,13 +1606,43 @@
       }
       renderFavList();
     });
+    $("btnFavMove").addEventListener("click", moveSelectedFavorites);
     $("btnFavDel").addEventListener("click", deleteSelectedFavorites);
 
     $("tabScreen").addEventListener("click", () => switchTab("screen"));
     $("tabFav").addEventListener("click", () => switchTab("fav"));
+    $("tabStats").addEventListener("click", () => switchTab("stats"));
+    $("tabSettings").addEventListener("click", () => switchTab("settings"));
+
+    $("btnStatsRefresh").addEventListener("click", refreshStatsSources);
+    $("statsSource").addEventListener("change", updateStatsSample);
+    $("btnStatsOrganize").addEventListener("click", () => startStats("organize"));
+    $("btnStatsRun").addEventListener("click", () => startStats("run"));
+
+    $("aiProvider").addEventListener("change", onAiProvider);
+    $("btnSaveAi").addEventListener("click", saveAi);
+    $("critSel").addEventListener("change", onCritSelected);
+    $("btnSaveCrit").addEventListener("click", saveCriteriaCurrent);
+    $("btnCritAdd").addEventListener("click", addCriteriaTag);
+    $("btnCritDel").addEventListener("click", delCriteriaTag);
+    $("btnSaveApp").addEventListener("click", saveAppearance);
+    $("btnResetApp").addEventListener("click", resetAppearance);
+    $("btnExport").addEventListener("click", exportData);
+    $("btnImport").addEventListener("click", importData);
+    $("importFile").addEventListener("change", onImportFile);
 
     $("chartBack").addEventListener("click", closeChart);
     $("chartFav").addEventListener("click", favoriteCurrent);
+    $("chartCond").addEventListener("click", () => usePattern(S.current && S.current.pattern));
+    $("chartFit").addEventListener("click", () => {
+      if (!S.chart) return;
+      S.chart.fitAll();
+      updateRevealInfo();
+    });
+    $("chartOverlay").addEventListener("change", onOverlayChanged);
+    document.querySelectorAll("#chartModes button").forEach((b) => {
+      b.addEventListener("click", () => onChartMode(b.dataset.mode));
+    });
     document.querySelectorAll(".chart-actions button").forEach((b) => {
       b.addEventListener("click", () => {
         if (!S.chart) return;
@@ -756,7 +1656,10 @@
       if ($("chartSheet").classList.contains("hidden") || !S.chart) return;
       if (e.key === "ArrowLeft") { S.chart.prevDay(); updateRevealInfo(); }
       if (e.key === "ArrowRight") { S.chart.nextDay(); updateRevealInfo(); }
-      if (e.key === "Escape") closeChart();
+      if (e.key === "Escape") {
+        if (S.chartMode !== "day") onChartMode("day");
+        else closeChart();
+      }
     });
 
     $("modalCancel").addEventListener("click", () => closeModal(null));

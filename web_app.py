@@ -23,12 +23,15 @@ import threading
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from datetime import datetime
+from datetime import datetime, timedelta
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, urlparse
 
+import pandas as pd
+
 import data
+import deepseek_client as ai
 from dsl import (CompiledPattern, PatternError, date_positions, df_to_arrays,
                  match_at, trading_days_in_range)
 
@@ -44,11 +47,50 @@ PRE_BARS = 220               # 手机端只下发命中日前后一段，控制�
 MAX_MATCHES = 5000
 COOKIE_NAME = "kp_session"
 SESSION_DAYS = 7
+MAX_BODY = 16 * 1024 * 1024
+
+# AI 统计：与电脑版 main.py 保持一致
+STATS_PRE_BARS = 3
+STATS_FWD_BARS = 8
+STATS_MAX_SAMPLES = 80
+
+# 可叠加的指数（代码, 名称, 东财 secid）
+INDEX_LIST = [
+    ("000001", "上证指数", "1.000001"),
+    ("399001", "深证成指", "0.399001"),
+    ("399006", "创业板指", "0.399006"),
+    ("000300", "沪深300", "1.000300"),
+    ("000905", "中证500", "1.000905"),
+    ("000688", "科创50", "1.000688"),
+]
+
+DEFAULT_APP = {
+    "theme": "dark",
+    "accent": "#e5484d",
+    "density": "normal",
+    "font_size": 15,
+    "chart_bg": "",
+    "up": "#e2575f",
+    "down": "#2fa88a",
+    "ma_periods": [5, 10, 20, 30],
+    "ma_colors": ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4"],
+    "ma_width": 1.2,
+}
+THEME_KEYS = ("dark", "light", "eye")
+DENSITY_KEYS = ("compact", "normal", "loose")
+DEFAULT_AI = {
+    "provider": "DeepSeek",
+    "base_url": ai.API_URL,
+    "model": ai.DEFAULT_MODEL,
+    "key": "",
+}
 
 _state_lock = threading.Lock()
 _init_lock = threading.Lock()
 _settings: dict | None = None
 _login_fails: dict = {}       # ip -> [失败次数, 解禁时间]
+_trade_cache: dict[str, tuple] = {}   # date -> (时间戳, 是否开市)
+_trade_lock = threading.Lock()
 
 
 # ---------------------------------------------------------------- 本地存储
@@ -186,6 +228,68 @@ def _save_patterns_file(d: dict):
             json.dump(d, f, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _ai_conf() -> dict:
+    d = _load_settings()
+    raw = d.get("ai") if isinstance(d.get("ai"), dict) else {}
+    conf = dict(DEFAULT_AI)
+    for k in conf:
+        if str(raw.get(k) or "").strip():
+            conf[k] = str(raw[k]).strip()
+    return conf
+
+
+def _save_ai_conf(conf: dict):
+    d = _load_settings()
+    old = d.get("ai") if isinstance(d.get("ai"), dict) else {}
+    merged = dict(DEFAULT_AI)
+    merged.update({k: str(conf.get(k) or "") for k in DEFAULT_AI})
+    if not merged["key"]:
+        merged["key"] = str(old.get("key") or "")
+    d["ai"] = merged
+    _save_settings(d)
+
+
+def _appearance() -> dict:
+    d = _load_settings()
+    raw = d.get("appearance") if isinstance(d.get("appearance"), dict) else {}
+    app = dict(DEFAULT_APP)
+    for k, v in raw.items():
+        if k in app:
+            app[k] = v
+    app["theme"] = app["theme"] if app.get("theme") in THEME_KEYS else "dark"
+    app["density"] = (app["density"] if app.get("density") in DENSITY_KEYS
+                      else "normal")
+    try:
+        periods = [int(p) for p in (app.get("ma_periods") or [])
+                   if int(p) > 0]
+    except (TypeError, ValueError):
+        periods = []
+    app["ma_periods"] = periods[:6] or list(DEFAULT_APP["ma_periods"])
+    colors = [str(c) for c in (app.get("ma_colors") or [])]
+    if len(colors) != len(app["ma_periods"]):
+        colors = list(DEFAULT_APP["ma_colors"])[:len(app["ma_periods"])]
+        while len(colors) < len(app["ma_periods"]):
+            colors.append("#9aa4b2")
+    app["ma_colors"] = colors
+    try:
+        app["ma_width"] = min(5.0, max(0.5, float(app.get("ma_width", 1.2))))
+    except (TypeError, ValueError):
+        app["ma_width"] = 1.2
+    try:
+        app["font_size"] = min(24, max(10, int(app.get("font_size", 15))))
+    except (TypeError, ValueError):
+        app["font_size"] = 15
+    return app
+
+
+def _criteria_data() -> dict:
+    d = _load_settings()
+    tags = d.get("criteria_tags") if isinstance(d.get("criteria_tags"),
+                                                 dict) else {}
+    return {"tags": {str(k): str(v) for k, v in tags.items()},
+            "current": str(d.get("criteria_current") or "")}
 
 
 # ---------------------------------------------------------------- 筛选任务
@@ -356,6 +460,192 @@ def _get_job(job_id: str) -> ScreenJob | None:
         return _jobs.get(job_id)
 
 
+# ---------------------------------------------------------------- AI 统计
+
+def _stats_bars_for(sample: dict) -> dict | None:
+    """采集单只样本命中日前后的日K，返回紧凑 dict；失败返回 None。"""
+    code = str(sample.get("code", "")).strip()
+    name = str(sample.get("name", "")).strip()
+    date = str(sample.get("date", "")).strip()
+    if not code or not date:
+        return None
+    try:
+        hit = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    beg = (hit - timedelta(days=45)).strftime("%Y%m%d")
+    end = datetime.now().strftime("%Y%m%d")
+    try:
+        df = data.fetch_kline(code, beg, end)
+    except Exception:  # noqa: BLE001
+        return None
+    if df is None or df.empty:
+        return None
+    dates = [str(x)[:10] for x in df["date"]]
+    idx = -1
+    for i, d in enumerate(dates):
+        if d == date:
+            idx = i
+            break
+    if idx < 0:
+        for i in range(len(dates) - 1, -1, -1):
+            if dates[i] <= date:
+                idx = i
+                break
+    if idx < 0:
+        return None
+    cols = list(df.columns)
+
+    def num(row, k):
+        if k not in cols:
+            return None
+        try:
+            f = float(row[k])
+        except (TypeError, ValueError):
+            return None
+        if f != f:  # NaN
+            return None
+        return f
+
+    s = max(0, idx - STATS_PRE_BARS)
+    e = min(len(df), idx + STATS_FWD_BARS + 1)
+    bars = []
+    for i in range(s, e):
+        row = df.iloc[i]
+        vol = num(row, "volume")
+        bars.append({
+            "d": dates[i],
+            "o": round(num(row, "open"), 3) if num(row, "open") is not None else None,
+            "h": round(num(row, "high"), 3) if num(row, "high") is not None else None,
+            "l": round(num(row, "low"), 3) if num(row, "low") is not None else None,
+            "c": round(num(row, "close"), 3) if num(row, "close") is not None else None,
+            "v": round(vol / 10000.0, 1) if vol is not None else None,
+            "pct": round(num(row, "pct"), 2) if num(row, "pct") is not None else None,
+        })
+    return {"code": code, "name": name, "date": date, "bars": bars}
+
+
+class StatsJob:
+    """AI 统计后台任务：organize=整理要求，run=采集样本并生成结论。"""
+
+    def __init__(self, mode: str, requirement: str, samples: list,
+                 organized: str = ""):
+        self.id = uuid.uuid4().hex
+        self.mode = mode
+        self.requirement = requirement
+        self.samples = [s for s in samples if isinstance(s, dict)]
+        self.organized = organized
+        self.lock = threading.Lock()
+        self.status = "准备中…"
+        self.total = 0
+        self.done = 0
+        self.running = True
+        self.text = ""
+        self.error = ""
+        self.thread = threading.Thread(target=self._run, daemon=True)
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            return {"job": self.id, "mode": self.mode, "status": self.status,
+                    "total": self.total, "done": self.done,
+                    "running": self.running, "text": self.text,
+                    "error": self.error}
+
+    def _set(self, **kw):
+        with self.lock:
+            for k, v in kw.items():
+                setattr(self, k, v)
+
+    def _overview(self) -> str:
+        n = len(self.samples)
+        if not n:
+            return "样本为空"
+        dates = sorted({str(s.get("date", "")) for s in self.samples
+                        if s.get("date")})
+        names = [f"{s.get('name') or s.get('code')}({s.get('date')})"
+                 for s in self.samples[:30]]
+        lines = [f"样本数：{n}"]
+        if dates:
+            lines.append(f"命中日范围：{dates[0]} ~ {dates[-1]}")
+        lines.append("前 30 只：" + "、".join(names))
+        if n > 30:
+            lines.append(f"（其余 {n - 30} 只略）")
+        return "\n".join(lines)
+
+    def _run(self):
+        conf = _ai_conf()
+        try:
+            if not conf["key"]:
+                raise RuntimeError("请先在设置里填写 AI API Key")
+            if self.mode == "organize":
+                if not self.requirement.strip():
+                    raise RuntimeError("请先填写统计要求")
+                self._set(status="AI 正在整理统计要求…")
+                txt = ai.organize_stats_requirement(
+                    conf["key"], self.requirement, self._overview(),
+                    model=conf["model"], base_url=conf["base_url"],
+                    timeout=60.0)
+                self._set(text=txt, status="整理完成", running=False)
+                return
+            samples = self.samples[:STATS_MAX_SAMPLES]
+            truncated = len(self.samples) > STATS_MAX_SAMPLES
+            total = len(samples)
+            self._set(total=total, status="正在采集样本K线…")
+            rows = []
+            done = 0
+            pool = ThreadPoolExecutor(max_workers=8)
+            futures = {pool.submit(_stats_bars_for, s): s for s in samples}
+            for fut in as_completed(futures):
+                done += 1
+                s = futures[fut]
+                try:
+                    r = fut.result()
+                except Exception:  # noqa: BLE001
+                    r = None
+                if r:
+                    rows.append(r)
+                self._set(done=done, status=(
+                    f"采集样本 {done}/{total}："
+                    f"{s.get('name') or s.get('code') or ''}"))
+            pool.shutdown(wait=False, cancel_futures=True)
+            if not rows:
+                raise RuntimeError("未能获取到样本K线数据，请检查网络或换个样本来源")
+            note = ""
+            if truncated:
+                note = (f"样本共 {len(self.samples)} 只，为控制单次统计用量，"
+                        f"已取前 {STATS_MAX_SAMPLES} 只参与统计。")
+            data_json = json.dumps(rows, ensure_ascii=False,
+                                   separators=(",", ":"))
+            req = self.organized.strip() or self.requirement.strip()
+            self._set(status="AI 正在统计并生成结论…")
+            txt = ai.run_statistics(conf["key"], req, data_json, note=note,
+                                    model=conf["model"],
+                                    base_url=conf["base_url"], timeout=180.0)
+            self._set(text=txt, status="统计完成", running=False)
+        except Exception as e:  # noqa: BLE001
+            self._set(error=str(e), status="统计失败", running=False)
+
+
+_stats_jobs: dict[str, StatsJob] = {}
+_stats_lock = threading.Lock()
+
+
+def _register_stats_job(job: StatsJob) -> StatsJob:
+    with _stats_lock:
+        _stats_jobs[job.id] = job
+        if len(_stats_jobs) > 8:
+            finished = [j for j in _stats_jobs.values() if not j.running]
+            for j in finished[:len(_stats_jobs) - 8]:
+                _stats_jobs.pop(j.id, None)
+    job.thread.start()
+    return job
+
+
+def _get_stats_job(job_id: str) -> StatsJob | None:
+    with _stats_lock:
+        return _stats_jobs.get(job_id)
+
+
 # ---------------------------------------------------------------- 数据序列化
 
 def _num_list(values, digits: int = 3) -> list:
@@ -370,12 +660,98 @@ def _num_list(values, digits: int = 3) -> list:
     return out
 
 
-def _kline_payload(code: str, name: str, date: str) -> dict:
+_overlay_cache: dict[str, object] = {}
+_overlay_lock = threading.Lock()
+
+
+def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
+    """指数/板块日K：直连东财，避开备用源对指数代码的误判。"""
+    params = {
+        "secid": secid,
+        "fields1": "f1,f2,f3,f4,f5,f6",
+        "fields2": "f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61",
+        "klt": 101, "fqt": 1, "beg": beg, "end": end, "lmt": 10000,
+    }
+    for attempt in range(2):
+        for host in data._HIS_HOSTS:
+            try:
+                payload = data._get_json(
+                    f"https://{host}/api/qt/stock/kline/get", params,
+                    timeout=10)
+            except Exception:  # noqa: BLE001
+                continue
+            klines = ((payload.get("data") or {}).get("klines")) or []
+            if not klines:
+                continue
+            df = pd.DataFrame([k.split(",") for k in klines],
+                              columns=data.KLINE_FIELDS)
+            for col in data.KLINE_FIELDS[1:]:
+                df[col] = pd.to_numeric(df[col], errors="coerce")
+            df = df.dropna(subset=["open", "close", "high", "low"]
+                           ).reset_index(drop=True)
+            if not df.empty:
+                df.attrs["source"] = "eastmoney"
+                return df
+        if attempt == 0:
+            time.sleep(0.4)
+    return None
+
+
+def _parse_mas(raw: str) -> list[int]:
+    out = []
+    for part in (raw or "").split(","):
+        part = part.strip()
+        if not part.isdigit():
+            continue
+        p = int(part)
+        if 0 < p <= 240 and p not in out:
+            out.append(p)
+    return out[:6] or [5, 10, 20, 30]
+
+
+def _overlay_payload(spec: dict, dates: list[str]) -> dict | None:
+    """按日期截取叠加品种的蜡烛，只下发主图范围内的数据。"""
+    secid = str(spec.get("secid") or "").strip()
+    code = str(spec.get("code") or "").strip()
+    name = str(spec.get("name") or "").strip() or code
+    kind = str(spec.get("kind") or "index")
+    if not secid or not code:
+        return None
+    with _overlay_lock:
+        df = _overlay_cache.get(secid)
+    if df is None:
+        df = _fetch_secid_kline(code, secid, "19900101",
+                                datetime.now().strftime("%Y%m%d"))
+        if df is None or df.empty:
+            return None
+        with _overlay_lock:
+            _overlay_cache[secid] = df
+    want = set(dates)
+    bars = {}
+    for d, o, h, l, c in zip(df["date"], df["open"], df["high"],
+                             df["low"], df["close"]):
+        day = str(d)[:10]
+        if day not in want:
+            continue
+        try:
+            bars[day] = [round(float(o), 3), round(float(h), 3),
+                         round(float(l), 3), round(float(c), 3)]
+        except (TypeError, ValueError):
+            continue
+    if not bars:
+        return None
+    return {"code": code, "name": name, "kind": kind, "bars": bars}
+
+
+def _kline_payload(code: str, name: str, date: str,
+                   mas: list[int] | None = None,
+                   overlay: dict | None = None) -> dict:
     df = data.fetch_kline(code, "19900101", datetime.now().strftime("%Y%m%d"))
     df = data.ensure_today_bar(df, code, datetime.now().strftime("%Y%m%d"))
     if df is None or df.empty:
         raise RuntimeError("没有取到K线数据")
-    df = data.add_ma(df)
+    mas = mas or [5, 10, 20, 30]
+    df = data.add_ma(df, windows=tuple(mas))
     dates = [str(x)[:10] for x in df["date"]]
     if date in dates:
         match_idx = dates.index(date)
@@ -398,6 +774,7 @@ def _kline_payload(code: str, name: str, date: str) -> dict:
         "reveal_after": REVEAL_AFTER_BARS,
         "match_date": date,
         "source": str(df.attrs.get("source") or ""),
+        "mas": list(mas),
         "open": _num_list(d["open"]),
         "high": _num_list(d["high"]),
         "low": _num_list(d["low"]),
@@ -406,9 +783,148 @@ def _kline_payload(code: str, name: str, date: str) -> dict:
         "pct": _num_list(d["pct"], 2) if "pct" in d.columns else [],
         "turnover": _num_list(d["turnover"], 2) if "turnover" in d.columns else [],
     }
-    for w in (5, 10, 20, 30):
+    for w in mas:
         out[f"ma{w}"] = _num_list(d[f"ma{w}"])
+    if overlay:
+        ov = _overlay_payload(overlay, dates)
+        if ov:
+            out["overlay"] = ov
     return out
+
+
+def _prev_close(code: str, date: str) -> float | None:
+    if not date:
+        return None
+    try:
+        ref = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        return None
+    beg = (ref - timedelta(days=45)).strftime("%Y%m%d")
+    end = (ref + timedelta(days=3)).strftime("%Y%m%d")
+    try:
+        df = data.fetch_kline(code, beg, end)
+    except Exception:  # noqa: BLE001
+        return None
+    if df is None or df.empty:
+        return None
+    dates = [str(x)[:10] for x in df["date"]]
+    idx = -1
+    for i, d in enumerate(dates):
+        if d == date:
+            idx = i
+            break
+    if idx < 0:
+        for i in range(len(dates) - 1, -1, -1):
+            if dates[i] <= date:
+                idx = i
+                break
+    if idx <= 0:
+        return None
+    try:
+        return float(df.iloc[idx - 1]["close"])
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _min_payload(code: str, name: str, klt: int, date: str) -> dict:
+    """分钟K：klt=1/5；date 非空时右缘对齐该日最后一根。"""
+    now = datetime.now()
+    beg = now - timedelta(days=14 if klt == 1 else 120)
+    end = now
+    if date:
+        try:
+            ref = datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            ref = now
+        beg = min(beg, ref - timedelta(days=60))
+        end = max(end, ref + timedelta(days=3))
+    try:
+        df = data.fetch_kline_min(
+            code, klt, beg.strftime("%Y-%m-%d 09:00:00"),
+            end.strftime("%Y-%m-%d 15:30:00"), extend_hist=(klt >= 5))
+    except Exception:  # noqa: BLE001
+        df = None
+    mode = f"min{klt}"
+    note = ""
+    if df is None or df.empty:
+        if klt == 1:
+            df = data.fetch_kline_min(
+                code, 5, beg.strftime("%Y-%m-%d 09:00:00"),
+                end.strftime("%Y-%m-%d 15:30:00"), extend_hist=True)
+            mode = "min5"
+            note = "1分钟数据不可用，已显示5分钟K线"
+        if df is None or df.empty:
+            raise RuntimeError("分钟数据暂不可用")
+    dates = [str(x)[:16] for x in df["date"]]
+    anchor = len(dates) - 1
+    if date:
+        for i in range(len(dates) - 1, -1, -1):
+            if dates[i][:10] <= date:
+                anchor = i
+                break
+    if date and dates and dates[0][:10] > date:
+        note = f"接口仅提供近期分钟数据，{date} 无数据，已显示最近区间"
+    out = {
+        "mode": mode,
+        "code": code,
+        "name": name,
+        "klt": 5 if mode == "min5" else 1,
+        "dates": dates,
+        "anchor_idx": anchor,
+        "match_date": date,
+        "note": note,
+        "open": _num_list(df["open"]),
+        "high": _num_list(df["high"]),
+        "low": _num_list(df["low"]),
+        "close": _num_list(df["close"]),
+        "volume": _num_list(df["volume"], 0),
+    }
+    if "amount" in df.columns:
+        out["amount"] = _num_list(df["amount"], 0)
+    return out
+
+
+def _trend_payload(code: str, name: str, date: str) -> dict:
+    """分时：单日价格线 + 均价线 + 昨收。"""
+    day = date or datetime.now().strftime("%Y-%m-%d")
+    beg = f"{day} 09:00:00"
+    end = f"{day} 15:30:00"
+    df = None
+    for klt in (1, 5):
+        try:
+            df = data.fetch_kline_min(code, klt, beg, end)
+        except Exception:  # noqa: BLE001
+            df = None
+        if df is not None and not df.empty:
+            break
+    if df is None or df.empty:
+        raise RuntimeError("分时数据暂不可用")
+    dates = [str(x)[:16] for x in df["date"]]
+    note = ""
+    if dates and dates[0][:10] != day:
+        note = f"{day} 分时数据不可用，已显示 {dates[0][:10]} 的分时"
+    closes = [float(v) if v == v else None for v in df["close"]]
+    vols = [float(v) if v == v else 0.0 for v in df["volume"]]
+    avg, cum_v, cum_pv = [], 0.0, 0.0
+    for c, v in zip(closes, vols):
+        if c is None:
+            avg.append(None)
+            continue
+        cum_v += v or 0.0
+        cum_pv += c * (v or 0.0)
+        avg.append(round(cum_pv / cum_v, 3) if cum_v > 0 else c)
+    return {
+        "mode": "trend",
+        "code": code,
+        "name": name,
+        "dates": dates,
+        "close": _num_list(closes),
+        "avg": avg,
+        "volume": _num_list(vols, 0),
+        "prev_close": _prev_close(code, day),
+        "trend_date": day,
+        "note": note,
+    }
 
 
 # ---------------------------------------------------------------- HTTP
@@ -486,11 +1002,17 @@ class Handler(BaseHTTPRequestHandler):
                 "presets": _load_patterns_file(),
                 "folders": folders,
                 "reveal_after": REVEAL_AFTER_BARS,
+                "appearance": _appearance(),
+                "ai": _ai_conf(),
+                "criteria": _criteria_data(),
+                "indices": [{"code": c, "name": n, "secid": s}
+                            for c, n, s in INDEX_LIST],
+                "stats_max": STATS_MAX_SAMPLES,
             })
+        if self._need_auth():
+            return
+        q = parse_qs(url.query)
         if path == "/api/screen":
-            if self._need_auth():
-                return
-            q = parse_qs(url.query)
             job = _get_job((q.get("job") or [""])[0])
             if job is None:
                 return self._err(404, "任务不存在或已过期")
@@ -500,23 +1022,116 @@ class Handler(BaseHTTPRequestHandler):
                 since = 0
             return self._json(job.snapshot(since))
         if path == "/api/kline":
-            if self._need_auth():
-                return
-            q = parse_qs(url.query)
             code = (q.get("code") or [""])[0].strip()
             name = (q.get("name") or [""])[0].strip()
             date = (q.get("date") or [""])[0].strip()
             if not code or not date:
                 return self._err(400, "缺少代码或日期")
+            mas_raw = (q.get("mas") or [""])[0]
+            mas = (_parse_mas(mas_raw) if mas_raw
+                   else _appearance()["ma_periods"])
+            overlay = None
+            secid = (q.get("overlay_secid") or [""])[0].strip()
+            if secid:
+                overlay = {
+                    "secid": secid,
+                    "code": (q.get("overlay_code") or [""])[0].strip(),
+                    "name": (q.get("overlay_name") or [""])[0].strip(),
+                    "kind": (q.get("overlay_kind") or ["index"])[0].strip(),
+                }
             try:
-                return self._json(_kline_payload(code, name or code, date))
+                return self._json(_kline_payload(code, name or code, date,
+                                                 mas, overlay))
             except Exception as e:  # noqa: BLE001
                 return self._err(502, f"K线获取失败：{e}")
+        if path == "/api/kline/min":
+            code = (q.get("code") or [""])[0].strip()
+            name = (q.get("name") or [""])[0].strip()
+            date = (q.get("date") or [""])[0].strip()
+            kind = (q.get("klt") or ["5"])[0].strip()
+            if not code:
+                return self._err(400, "缺少代码")
+            try:
+                if kind == "trend":
+                    return self._json(_trend_payload(code, name or code, date))
+                klt = 1 if kind == "1" else 5
+                return self._json(_min_payload(code, name or code, klt, date))
+            except Exception as e:  # noqa: BLE001
+                return self._err(502, f"分钟数据获取失败：{e}")
         if path == "/api/favorites":
-            if self._need_auth():
-                return
             folders, items = _read_fav_data()
             return self._json({"folders": folders, "items": items})
+        if path == "/api/patterns":
+            return self._json({"patterns": _load_patterns_file(),
+                               "folders": _read_fav_data()[0]})
+        if path == "/api/settings":
+            return self._json({"ai": _ai_conf(),
+                               "appearance": _appearance(),
+                               "criteria": _criteria_data(),
+                               "ai_presets": {k: list(v) for k, v
+                                              in ai.AI_PRESETS.items()},
+                               "indices": [{"code": c, "name": n, "secid": s}
+                                           for c, n, s in INDEX_LIST]})
+        if path == "/api/boards":
+            try:
+                boards = data.fetch_board_list()
+            except Exception as e:  # noqa: BLE001
+                return self._err(502, f"板块列表获取失败：{e}")
+            return self._json({"boards": [{"code": c, "name": n}
+                                          for c, n in boards]})
+        if path == "/api/trade":
+            day = (q.get("date") or [""])[0].strip()
+            if not day:
+                return self._err(400, "缺少日期")
+            try:
+                dt = datetime.strptime(day, "%Y-%m-%d")
+            except ValueError:
+                return self._err(400, "日期格式错误")
+            if dt.weekday() >= 5:
+                return self._json({"date": day, "open": False,
+                                   "reason": "周末"})
+            now = time.time()
+            with _trade_lock:
+                hit = _trade_cache.get(day)
+            if hit and now - hit[0] < (3600 if hit[1] is not None else 600):
+                opened = hit[1]
+            else:
+                try:
+                    beg = (dt - timedelta(days=20)).strftime("%Y%m%d")
+                    end = (dt + timedelta(days=7)).strftime("%Y%m%d")
+                    df = _fetch_secid_kline("000001", "1.000001", beg, end)
+                    if df is None or df.empty:
+                        raise RuntimeError("指数日K为空")
+                    opened = any(str(x)[:10] == day for x in df["date"])
+                except Exception:  # noqa: BLE001
+                    opened = None
+                with _trade_lock:
+                    _trade_cache[day] = (now, opened)
+            if opened is None:
+                return self._json({"date": day, "open": None,
+                                   "reason": "无法校验"})
+            return self._json({"date": day, "open": bool(opened),
+                               "reason": "" if opened else "休市"})
+        if path == "/api/stats":
+            job = _get_stats_job((q.get("job") or [""])[0])
+            if job is None:
+                return self._err(404, "任务不存在或已过期")
+            return self._json(job.snapshot())
+        if path == "/api/data/export":
+            folders, items = _read_fav_data()
+            payload = {
+                "version": 1,
+                "export_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+                "favorites": {"folders": folders, "items": items},
+                "patterns": _load_patterns_file(),
+            }
+            body = json.dumps(payload, ensure_ascii=False,
+                              indent=2).encode("utf-8")
+            fname = ("klinepicker_backup_"
+                     + datetime.now().strftime("%Y%m%d_%H%M")
+                     + ".json")
+            return self._send(200, body, "application/json; charset=utf-8", {
+                "Content-Disposition": f'attachment; filename="{fname}"'})
         return self._err(404, "页面不存在")
 
     def do_POST(self):  # noqa: N802
@@ -526,7 +1141,7 @@ class Handler(BaseHTTPRequestHandler):
             length = int(self.headers.get("Content-Length") or 0)
         except ValueError:
             length = 0
-        if length > 2 * 1024 * 1024:
+        if length > MAX_BODY:
             return self._err(413, "请求过大")
         raw = self.rfile.read(length) if length > 0 else b"{}"
         try:
@@ -552,14 +1167,36 @@ class Handler(BaseHTTPRequestHandler):
             if job is not None:
                 job.stop()
             return self._json({"ok": True})
+        if path == "/api/settings":
+            return self._settings_save(body)
+        if path == "/api/ai/interpret":
+            return self._ai_interpret(body)
+        if path == "/api/ai/generate":
+            return self._ai_generate(body)
+        if path == "/api/ai/fix":
+            return self._ai_fix(body)
+        if path == "/api/stats/organize":
+            return self._stats_start(body, "organize")
+        if path == "/api/stats/run":
+            return self._stats_start(body, "run")
         if path == "/api/favorites/add":
             return self._fav_add(body)
         if path == "/api/favorites/delete":
             return self._fav_delete(body)
         if path == "/api/favorites/folder":
             return self._fav_folder(body)
+        if path == "/api/favorites/folder/rename":
+            return self._fav_folder_rename(body)
+        if path == "/api/favorites/folder/delete":
+            return self._fav_folder_delete(body)
+        if path == "/api/favorites/move":
+            return self._fav_move(body)
         if path == "/api/patterns/save":
             return self._pattern_save(body)
+        if path == "/api/patterns/delete":
+            return self._pattern_delete(body)
+        if path == "/api/data/import":
+            return self._data_import(body)
         return self._err(404, "接口不存在")
 
     # ---- 静态文件 ----
@@ -633,6 +1270,147 @@ class Handler(BaseHTTPRequestHandler):
                                       bool(body.get("force"))))
         return self._json({"job": job.id})
 
+    # ---- 设置 / AI ----
+    def _settings_save(self, body: dict):
+        d = _load_settings()
+        ai_body = body.get("ai")
+        if isinstance(ai_body, dict):
+            conf = _ai_conf()
+            for k in ("provider", "base_url", "model", "key"):
+                if k in ai_body:
+                    conf[k] = str(ai_body.get(k) or "").strip()
+            if not conf["base_url"]:
+                conf["base_url"] = ai.API_URL
+            if not conf["model"]:
+                conf["model"] = ai.DEFAULT_MODEL
+            d["ai"] = conf
+        app_body = body.get("appearance")
+        if isinstance(app_body, dict):
+            app = _appearance()
+            for k in ("theme", "accent", "chart_bg", "up", "down"):
+                if isinstance(app_body.get(k), str):
+                    app[k] = app_body[k].strip()
+            if isinstance(app_body.get("density"), str):
+                app["density"] = app_body["density"]
+            if "font_size" in app_body:
+                app["font_size"] = app_body["font_size"]
+            if isinstance(app_body.get("ma_periods"), list):
+                app["ma_periods"] = app_body["ma_periods"]
+            if isinstance(app_body.get("ma_colors"), list):
+                app["ma_colors"] = app_body["ma_colors"]
+            if "ma_width" in app_body:
+                app["ma_width"] = app_body["ma_width"]
+            d["appearance"] = app
+        crit = body.get("criteria")
+        if isinstance(crit, dict):
+            tags = crit.get("tags")
+            if isinstance(tags, dict):
+                d["criteria_tags"] = {str(k): str(v) for k, v in tags.items()}
+            if isinstance(crit.get("current"), str):
+                d["criteria_current"] = crit["current"]
+        _save_settings(d)
+        return self._json({"ok": True, "ai": _ai_conf(),
+                           "appearance": _appearance(),
+                           "criteria": _criteria_data()})
+
+    def _ai_ready(self) -> dict | None:
+        conf = _ai_conf()
+        if not conf["key"]:
+            self._err(400, "请先在设置里填写 AI API Key")
+            return None
+        return conf
+
+    def _ai_interpret(self, body: dict):
+        conf = self._ai_ready()
+        if conf is None:
+            return
+        desc = str(body.get("description") or "").strip()
+        if not desc:
+            return self._err(400, "请先输入形态描述")
+        try:
+            text = ai.interpret_description(
+                conf["key"], desc, model=conf["model"],
+                base_url=conf["base_url"], timeout=90.0)
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"AI 调用失败：{e}")
+        return self._json({"text": text})
+
+    def _ai_generate(self, body: dict):
+        conf = self._ai_ready()
+        if conf is None:
+            return
+        desc = str(body.get("description") or "").strip()
+        confirmed = str(body.get("confirmed") or "").strip()
+        criteria = str(body.get("criteria") or "").strip()
+        if not desc and not confirmed:
+            return self._err(400, "请先输入形态描述或整理条件")
+        warning = ""
+        try:
+            spec = ai.generate_pattern(
+                conf["key"], desc, confirmed, model=conf["model"],
+                base_url=conf["base_url"], criteria=criteria, timeout=90.0)
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"AI 生成失败：{e}")
+        auto_fixed = False
+        try:
+            CompiledPattern(spec)
+        except PatternError as e:
+            try:
+                spec = ai.fix_pattern(
+                    conf["key"], desc or confirmed,
+                    json.dumps(spec, ensure_ascii=False), str(e),
+                    model=conf["model"], base_url=conf["base_url"],
+                    timeout=90.0)
+                CompiledPattern(spec)
+                auto_fixed = True
+            except Exception as e2:  # noqa: BLE001
+                warning = f"生成的条件未通过校验，自动纠错失败：{e2}"
+        return self._json({"pattern": spec, "auto_fixed": auto_fixed,
+                           "warning": warning})
+
+    def _ai_fix(self, body: dict):
+        conf = self._ai_ready()
+        if conf is None:
+            return
+        bad = body.get("bad")
+        error = str(body.get("error") or "").strip()
+        if not isinstance(bad, str) or not bad.strip():
+            return self._err(400, "缺少待修正的条件")
+        if not error:
+            return self._err(400, "缺少错误信息")
+        try:
+            spec = ai.fix_pattern(
+                conf["key"], str(body.get("description") or ""), bad, error,
+                model=conf["model"], base_url=conf["base_url"], timeout=90.0)
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"AI 纠错失败：{e}")
+        return self._json({"pattern": spec})
+
+    def _stats_start(self, body: dict, mode: str):
+        samples = body.get("samples")
+        if not isinstance(samples, list) or not samples:
+            return self._err(400, "请先选择有样本的来源")
+        clean = []
+        for s in samples:
+            if not isinstance(s, dict):
+                continue
+            code = str(s.get("code") or "").strip()
+            date = str(s.get("date") or "").strip()
+            if code and date:
+                clean.append({"code": code,
+                              "name": str(s.get("name") or "").strip(),
+                              "date": date})
+        if not clean:
+            return self._err(400, "样本为空")
+        req = str(body.get("requirement") or "").strip()
+        organized = str(body.get("organized") or "").strip()
+        if mode == "organize" and not req:
+            return self._err(400, "请先填写统计要求")
+        if mode == "run" and not req and not organized:
+            return self._err(400, "请先填写统计要求或先让 AI 整理")
+        job = _register_stats_job(StatsJob(mode, req, clean, organized))
+        return self._json({"job": job.id})
+
     # ---- 收藏夹 ----
     def _fav_add(self, body: dict):
         code = str(body.get("code") or "").strip()
@@ -687,6 +1465,58 @@ class Handler(BaseHTTPRequestHandler):
             _write_fav_data(folders, items)
         return self._json({"ok": True, "folders": folders})
 
+    def _fav_folder_rename(self, body: dict):
+        old = str(body.get("old") or "").strip()
+        new = str(body.get("new") or "").strip()
+        if not old or not new:
+            return self._err(400, "收藏夹名称不能为空")
+        folders, items = _read_fav_data()
+        if old not in folders:
+            return self._err(404, "收藏夹不存在")
+        if new != old and new in folders:
+            return self._err(400, f"收藏夹「{new}」已存在")
+        folders = [new if f == old else f for f in folders]
+        for it in items:
+            if it.get("folder") == old:
+                it["folder"] = new
+        _write_fav_data(folders, items)
+        return self._json({"ok": True, "folders": folders})
+
+    def _fav_folder_delete(self, body: dict):
+        name = str(body.get("name") or "").strip()
+        folders, items = _read_fav_data()
+        if name not in folders:
+            return self._err(404, "收藏夹不存在")
+        if len(folders) <= 1:
+            return self._err(400, "至少保留一个收藏夹")
+        kept_folders = [f for f in folders if f != name]
+        kept_items = [it for it in items if it.get("folder") != name]
+        removed = len(items) - len(kept_items)
+        _write_fav_data(kept_folders, kept_items)
+        return self._json({"ok": True, "removed": removed,
+                           "folders": kept_folders})
+
+    def _fav_move(self, body: dict):
+        keys = body.get("keys") or []
+        folder = str(body.get("folder") or "").strip()
+        if not isinstance(keys, list):
+            return self._err(400, "参数错误")
+        folders, items = _read_fav_data()
+        if folder not in folders:
+            return self._err(404, "目标收藏夹不存在")
+        want = {(str(k.get("code")), str(k.get("date")),
+                 str(k.get("pattern_name")), str(k.get("folder")))
+                for k in keys if isinstance(k, dict)}
+        moved = 0
+        for it in items:
+            key = (str(it.get("code")), str(it.get("date")),
+                   str(it.get("pattern_name")), str(it.get("folder")))
+            if key in want and it.get("folder") != folder:
+                it["folder"] = folder
+                moved += 1
+        _write_fav_data(folders, items)
+        return self._json({"ok": True, "moved": moved, "folders": folders})
+
     # ---- 条件保存 ----
     def _pattern_save(self, body: dict):
         spec = body.get("pattern")
@@ -710,6 +1540,43 @@ class Handler(BaseHTTPRequestHandler):
         d[name] = spec
         _save_patterns_file(d)
         return self._json({"ok": True, "presets": d})
+
+    def _pattern_delete(self, body: dict):
+        name = str(body.get("name") or "").strip()
+        if not name:
+            return self._err(400, "缺少条件名称")
+        d = _load_patterns_file()
+        if name not in d:
+            return self._err(404, "条件不存在")
+        d.pop(name, None)
+        _save_patterns_file(d)
+        return self._json({"ok": True, "presets": d})
+
+    # ---- 数据导入 ----
+    def _data_import(self, body: dict):
+        payload = body.get("data") if isinstance(body.get("data"),
+                                                  dict) else body
+        if not isinstance(payload, dict):
+            return self._err(400, "文件格式不正确")
+        imported = {"favorites": 0, "patterns": 0}
+        fav = payload.get("favorites")
+        if isinstance(fav, dict):
+            folders = [str(x) for x in (fav.get("folders") or [])]
+            items = [x for x in (fav.get("items") or []) if isinstance(x, dict)]
+            if folders:
+                _write_fav_data(folders, items)
+                imported["favorites"] = len(items)
+        pats = payload.get("patterns")
+        if isinstance(pats, dict):
+            d = _load_patterns_file()
+            d.update({str(k): v for k, v in pats.items()
+                      if isinstance(v, dict)})
+            _save_patterns_file(d)
+            imported["patterns"] = len(pats)
+        if not any(imported.values()):
+            return self._err(400, "文件中没有可导入的收藏或条件")
+        return self._json({"ok": True, "imported": imported,
+                           "folders": _read_fav_data()[0]})
 
 
 def main():

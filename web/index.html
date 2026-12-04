@@ -8,7 +8,7 @@
 <title>K线形态选股器</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
-<body>
+<body class="theme-dark density-normal">
 
 <!-- 登录 -->
 <div id="loginView" class="login-view">
@@ -34,6 +34,22 @@
     <section id="viewScreen" class="view">
       <div class="card">
         <div class="card-head">
+          <span>形态描述</span>
+          <button id="btnAiFold" class="link">收起</button>
+        </div>
+        <div id="aiBody">
+          <textarea id="edDesc" class="short" placeholder="例如：阳包阴 / 早晨之星 / 放量突破20日均线…"></textarea>
+          <textarea id="edInterpret" class="short" placeholder="点「① 条件梳理」后，AI 的条件理解显示在这里，可直接修改"></textarea>
+          <div class="row2">
+            <button id="btnInterpret" class="ghost">① 条件梳理（AI）</button>
+            <button id="btnGenerate" class="ghost" disabled>② 生成公式</button>
+          </div>
+          <div class="hint">AI 接口与 Key 在「设置」页配置；生成后再点下方「保存为已存条件」。</div>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head">
           <span>筛选条件</span>
           <button id="btnCondFold" class="link">收起</button>
         </div>
@@ -46,9 +62,16 @@
             <label>名称</label>
             <input id="condName" placeholder="形态名称">
           </div>
+          <div class="field-row">
+            <label>关联夹</label>
+            <select id="condFolder"></select>
+          </div>
           <textarea id="dslText" spellcheck="false"></textarea>
           <div class="hint">字段 open/high/low/close/volume/pct/turn/ma5/ma10/ma20/ma30；函数 ref(字段,-1)、min/max/abs；offset 0 为命中日。</div>
-          <button id="btnSaveCond" class="link small">保存为已存条件</button>
+          <div class="row2">
+            <button id="btnSaveCond" class="ghost">保存为已存条件</button>
+            <button id="btnDelCond" class="ghost danger-text">删除</button>
+          </div>
         </div>
       </div>
 
@@ -63,6 +86,7 @@
           <span id="dateTo" class="to">至</span>
           <input type="date" id="dateEnd">
         </div>
+        <div id="dateNote" class="status warn"></div>
 
         <div class="field-row">
           <label>股票池</label>
@@ -105,10 +129,156 @@
         <button id="btnManageFav" class="link">管理</button>
       </div>
       <div id="folderChips" class="chips"></div>
+      <div class="folder-actions">
+        <button id="btnNewFolder">新建夹</button>
+        <button id="btnRenameFolder">重命名</button>
+        <button id="btnDelFolder">删除夹</button>
+      </div>
       <div id="favList" class="list"></div>
       <div id="favActions" class="batch hidden">
         <label class="check"><input type="checkbox" id="favAll">全选</label>
+        <button id="btnFavMove">移动到</button>
         <button id="btnFavDel" class="danger">删除所选</button>
+      </div>
+    </section>
+
+    <!-- AI 统计 -->
+    <section id="viewStats" class="view hidden">
+      <div class="card">
+        <div class="card-head"><span>① 样本选择</span>
+          <button id="btnStatsRefresh" class="link">刷新</button>
+        </div>
+        <div class="field-row">
+          <label>来源</label>
+          <select id="statsSource"></select>
+        </div>
+        <div id="statsSample" class="status muted"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span>② 统计要求</span></div>
+        <textarea id="statsReq" class="short" placeholder="写明要统计的要求，以及希望结论包含的内容。例如：统计命中后5日平均涨幅、胜率。"></textarea>
+      </div>
+      <div class="card">
+        <div class="card-head"><span>③ AI 整理</span>
+          <button id="btnStatsOrganize" class="link">整理要求</button>
+        </div>
+        <textarea id="statsOrganized" class="short" placeholder="AI 整理后的要求显示在这里，可直接修改"></textarea>
+      </div>
+      <div class="card">
+        <div class="card-head"><span>④ 统计</span></div>
+        <button id="btnStatsRun" class="primary wide">开始统计</button>
+        <div id="statsBar" class="progress hidden"><div id="statsBarIn"></div></div>
+        <div id="statsStatus" class="status muted"></div>
+      </div>
+      <div class="card">
+        <div class="card-head"><span>⑤ 统计结论</span></div>
+        <textarea id="statsConclusion" class="short tall" readonly placeholder="统计完成后结论显示在这里"></textarea>
+      </div>
+    </section>
+
+    <!-- 设置 -->
+    <section id="viewSettings" class="view hidden">
+      <div class="card">
+        <div class="card-head"><span>AI 设置</span></div>
+        <div class="field-row">
+          <label>服务商</label>
+          <select id="aiProvider"></select>
+        </div>
+        <div class="field-row">
+          <label>接口</label>
+          <input id="aiBaseUrl" placeholder="https://api.deepseek.com">
+        </div>
+        <div class="field-row">
+          <label>模型</label>
+          <input id="aiModel" placeholder="deepseek-chat">
+        </div>
+        <div class="field-row">
+          <label>API Key</label>
+          <input id="aiKey" type="password" autocomplete="off" placeholder="sk-…">
+        </div>
+        <button id="btnSaveAi" class="ghost">保存 AI 设置</button>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span>选图标准</span>
+          <button id="btnSaveCrit" class="link">保存</button>
+        </div>
+        <div class="field-row">
+          <label>标签</label>
+          <select id="critSel"></select>
+        </div>
+        <div class="field-row">
+          <label>新标签</label>
+          <input id="critNew" placeholder="新增标签名称">
+        </div>
+        <textarea id="critText" class="short" placeholder="个人选图标准，生成公式时会附加给 AI"></textarea>
+        <div class="row2">
+          <button id="btnCritAdd" class="ghost">新增标签</button>
+          <button id="btnCritDel" class="ghost danger-text">删除标签</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span>外观</span></div>
+        <div class="field-row">
+          <label>主题</label>
+          <select id="themeSel">
+            <option value="dark">深色</option>
+            <option value="light">浅色</option>
+            <option value="eye">护眼绿</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>强调色</label>
+          <div id="accentChips" class="chips"></div>
+        </div>
+        <div class="field-row">
+          <label>密度</label>
+          <select id="densitySel">
+            <option value="compact">紧凑</option>
+            <option value="normal">标准</option>
+            <option value="loose">宽松</option>
+          </select>
+        </div>
+        <div class="field-row">
+          <label>字号</label>
+          <input id="fontSize" type="number" min="10" max="24" placeholder="15">
+        </div>
+        <div class="field-row">
+          <label>K线背景</label>
+          <input id="chartBg" placeholder="留空随主题，或 #0f1115">
+        </div>
+        <div class="field-row">
+          <label>涨/跌色</label>
+          <input id="upColor" placeholder="#e2575f">
+          <input id="downColor" placeholder="#2fa88a">
+        </div>
+        <div class="field-row">
+          <label>均线周期</label>
+          <input id="maPeriods" placeholder="5,10,20,30">
+        </div>
+        <div class="field-row">
+          <label>均线颜色</label>
+          <input id="maColors" placeholder="#e6c07b,#6cb6ff,#c58fd6,#59b8c4">
+        </div>
+        <div class="field-row">
+          <label>均线线宽</label>
+          <input id="maWidth" placeholder="1.2">
+        </div>
+        <div class="row2">
+          <button id="btnSaveApp" class="ghost">保存外观</button>
+          <button id="btnResetApp" class="ghost danger-text">恢复默认</button>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-head"><span>数据</span></div>
+        <div class="hint">导出收藏夹与已存条件；导入会覆盖收藏夹并合并条件。</div>
+        <div class="row2">
+          <button id="btnExport" class="ghost">导出数据</button>
+          <button id="btnImport" class="ghost">导入数据</button>
+        </div>
+        <input id="importFile" type="file" accept=".json,application/json" class="hidden">
       </div>
     </section>
   </main>
@@ -116,6 +286,8 @@
   <nav class="tabbar">
     <button id="tabScreen" class="on">筛选</button>
     <button id="tabFav">收藏</button>
+    <button id="tabStats">统计</button>
+    <button id="tabSettings">设置</button>
   </nav>
 </div>
 
@@ -127,17 +299,25 @@
       <b id="chartName">—</b>
       <span id="chartCode" class="muted"></span>
     </div>
+    <button id="chartCond" class="link">条件</button>
     <button id="chartFav" class="link">收藏</button>
   </div>
-  <div id="chartLegend" class="legend">
-    <span class="m5"><i></i>MA5</span>
-    <span class="m10"><i></i>MA10</span>
-    <span class="m20"><i></i>MA20</span>
-    <span class="m30"><i></i>MA30</span>
+  <div class="chart-tools">
+    <div class="seg" id="chartModes">
+      <button data-mode="day" class="on">日K</button>
+      <button data-mode="trend">分时</button>
+      <button data-mode="1">1分钟</button>
+      <button data-mode="5">5分钟</button>
+    </div>
+    <div class="chart-tools-row">
+      <select id="chartOverlay"><option value="">不叠加</option></select>
+      <button id="chartFit">全图</button>
+    </div>
   </div>
+  <div id="chartLegend" class="legend"></div>
   <div class="chart-wrap"><canvas id="kline"></canvas></div>
   <div id="ohlcBar" class="ohlc">单指拖动平移，双指缩放；点K线看明细</div>
-  <div class="chart-actions">
+  <div class="chart-actions" id="chartActions">
     <button data-act="prev">上一日</button>
     <button data-act="reset">重置</button>
     <button data-act="next">下一日</button>
