@@ -53,6 +53,7 @@
     dateTimer: null,
     criteria: { tags: {}, current: "" },
     favView: "free",
+    favRenderLimit: 120,
     plans: {
       folder_labels: {}, stock_labels: {},
       folder_plan: null, stock_plan: null, progress: {}, editing: null,
@@ -769,6 +770,7 @@
   async function loadFavorites() {
     const r = await api("/api/favorites");
     S.fav = { folders: r.folders || [], items: r.items || [] };
+    S.favRenderLimit = 120;
     if (S.meta) S.meta.folders = S.fav.folders;
     if (S.folder && !S.fav.folders.includes(S.folder)) S.folder = "";
     fillCondFolders();
@@ -786,6 +788,7 @@
       b.addEventListener("click", () => {
         S.folder = name;
         S.selFav.clear();
+        S.favRenderLimit = 120;
         renderFolderChips();
         if (name) {
           loadPlansProgress(name).then(() => renderFavList())
@@ -825,8 +828,11 @@
       box.appendChild(d);
       return;
     }
+    const total = list.length;
+    const limit = Math.min(total, S.favRenderLimit || 120);
     const frag = document.createDocumentFragment();
-    list.forEach(({ it, i }, pos) => {
+    for (let pos = 0; pos < limit; pos++) {
+      const { it, i } = list[pos];
       const row = document.createElement("div");
       row.className = "row";
 
@@ -882,8 +888,18 @@
         }
       });
       frag.appendChild(row);
-    });
+    }
     box.appendChild(frag);
+    if (total > limit) {
+      const more = document.createElement("button");
+      more.className = "more-row";
+      more.textContent = `显示更多（已显示 ${limit} / ${total} 条）`;
+      more.addEventListener("click", () => {
+        S.favRenderLimit = Math.min(total, limit + 200);
+        renderFavList();
+      });
+      box.appendChild(more);
+    }
   }
 
   function toggleFavManage() {
@@ -1158,9 +1174,31 @@
   function currentPos(list) {
     const it = S.current;
     if (!it) return -1;
+    // 优先用打开时记录的位置，避免同代码同日期重复时定位到别处
+    if (it.seqPos != null && it.seqPos >= 0 && it.seqPos < list.length) {
+      const cand = list[it.seqPos];
+      if (cand && cand.item.code === it.code && cand.item.date === it.date) {
+        return it.seqPos;
+      }
+    }
     let pos = list.findIndex((x) => x.item.code === it.code && x.item.date === it.date);
     if (pos < 0) pos = list.findIndex((x) => x.originalIndex === it.listIndex);
     return pos;
+  }
+
+  // 保证目标位置已翻到页内：上一条/下一条越过当前分页时自动加载下一页
+  function ensureRendered(source, pos) {
+    if (pos == null || pos < 0) return false;
+    if (source === "fav") {
+      if (pos + 1 > (S.favRenderLimit || 120)) {
+        S.favRenderLimit = pos + 120;
+        return true;
+      }
+    } else if (pos + 1 > (S.renderLimit || 120)) {
+      S.renderLimit = pos + 120;
+      return true;
+    }
+    return false;
   }
 
   function openChartEntry(entry) {
@@ -1170,11 +1208,13 @@
       listIndex: entry.originalIndex != null ? entry.originalIndex : entry.listIndex,
       seqPos: entry.pos,
     });
+    const grew = ensureRendered(item.source, item.seqPos);
     openChart(item);
     if (item.source === "fav" && S.favView === "seq" && item.folder) {
       saveViewProgress(item.folder, item.listIndex, item).catch(() => {});
     }
     renderFavList();
+    if (grew && item.source !== "fav") renderResults();
     setTimeout(() => prefetchUpcomingCharts(10), 250);
   }
 
