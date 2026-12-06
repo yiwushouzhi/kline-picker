@@ -74,7 +74,12 @@
     }
     let body = {};
     try { body = await res.json(); } catch (e) { /* 忽略 */ }
-    if (!res.ok) throw new Error(body.error || ("请求失败 " + res.status));
+    if (!res.ok) {
+      const err = new Error(body.error || ("请求失败 " + res.status));
+      err.status = res.status;
+      err.data = body;
+      throw err;
+    }
     return body;
   }
 
@@ -373,6 +378,15 @@
       S.polling = setInterval(pollScreen, 800);
     } catch (e) {
       if (!(e instanceof AuthError)) {
+        if (e.data && e.data.job) {
+          S.job = e.data.job;
+          S.polling = setInterval(pollScreen, 800);
+          $("btnScan").textContent = "停止";
+          $("btnScan").disabled = false;
+          $("scanBar").classList.remove("hidden");
+          toast("已接入正在进行的筛选");
+          return;
+        }
         const canFix = !noFix && S.meta && S.meta.ai && S.meta.ai.key &&
           /条件|JSON|expr|rule|语法/i.test(e.message);
         if (canFix && confirm("条件有误：" + e.message + "\n\n是否让 AI 自动纠错？")) {

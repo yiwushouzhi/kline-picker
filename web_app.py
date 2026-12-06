@@ -77,6 +77,10 @@ STOCK_PLAN_LABELS = {
     "sector_trend": "板块走势",
 }
 MAX_MATCHES = 5000
+FETCH_WORKERS = 4            # 单次筛选取数并发，避免打满小内存服务器
+JOB_MAX_SECONDS = 1800       # 单个筛选任务最长运行时间
+JOB_IDLE_STOP = 180          # 页面超过这么久没来取进度，自动停止（防遗留任务堆积）
+_fetch_slot = threading.Semaphore(3)
 COOKIE_NAME = "kp_session"
 SESSION_DAYS = 7
 MAX_BODY = 16 * 1024 * 1024
@@ -462,12 +466,15 @@ class ScreenJob:
         self.error = ""
         self.note = ""
         self._stop = False
+        self.created = time.time()
+        self.last_seen = time.time()
         self.thread = threading.Thread(target=self._run, daemon=True)
 
     def stop(self):
         self._stop = True
 
     def snapshot(self, since: int = 0) -> dict:
+        self.last_seen = time.time()
         with self.lock:
             return {
                 "job": self.id,
@@ -495,9 +502,11 @@ class ScreenJob:
                                         self.pool_spec.get("exclude") or {})
         return data.fetch_stock_list(int(self.pool_spec.get("n", 300)))
 
-    def _fetch(self, stock: dict, beg: str, end: str):
-        df = data.fetch_kline(stock["code"], beg, end, force=self.force)
-        df = data.ensure_today_bar(df, stock["code"], end)
+    def _fetch(self, stock: dict, beg: str, end: str, ensure_today: bool):
+        with _fetch_slot:
+            df = data.fetch_kline(stock["code"], beg, end, force=self.force)
+        if ensure_today:
+            df = data.ensure_today_bar(df, stock["code"], self.end)
         return stock, data.add_ma(df)
 
     def _run(self):
@@ -505,6 +514,9 @@ class ScreenJob:
             self._run_inner()
         except Exception as e:  # noqa: BLE001
             self._set(error=str(e), running=False, status_text="筛选失败")
+        finally:
+            if self.running:
+                self._set(running=False)
 
     def _run_inner(self):
         stocks = self._resolve_pool()
@@ -517,63 +529,70 @@ class ScreenJob:
         total = len(stocks)
         self._set(total=total)
         beg = data.default_beg_for(self.start_date, self.pattern.lookback_bars())
-        fetch_end = datetime.now().strftime("%Y%m%d")
+        today = datetime.now().strftime("%Y-%m-%d")
+        is_today = self.end >= today
+        fetch_end = (datetime.now() if is_today
+                     else datetime.strptime(self.end, "%Y-%m-%d")
+                     ).strftime("%Y%m%d")
         self._set(status_text=f"开始筛选 {total} 只股票（数据起始 {beg}）…")
 
-        pool = ThreadPoolExecutor(max_workers=8)
-        futures = {pool.submit(self._fetch, s, beg, fetch_end): s
-                   for s in stocks}
-        fail = fallback = no_today = 0
-        for fut in as_completed(futures):
-            if self._stop:
-                break
-            stock = futures[fut]
-            try:
-                _s, df = fut.result()
-            except Exception:  # noqa: BLE001
-                fail += 1
-                with self.lock:
-                    self.done += 1
-                    self.status_text = f"{stock['name']}（K线取数失败，已跳过）"
-                continue
-            if df.attrs.get("source") in ("tencent", "sina"):
-                fallback += 1
-            with self.lock:
-                self.done += 1
-                self.status_text = f"筛选中：{stock['name']}"
-            if df.empty:
-                continue
-            arrays = df_to_arrays(df)
-            pos = date_positions(arrays["dates"])
-            if (self.end == datetime.now().strftime("%Y-%m-%d")
-                    and self.end not in pos):
-                no_today += 1
-            for d in trading_days_in_range(arrays["dates"],
-                                           self.start_date, self.end):
+        pool = ThreadPoolExecutor(max_workers=FETCH_WORKERS)
+        try:
+            futures = {pool.submit(self._fetch, s, beg, fetch_end,
+                                   is_today): s for s in stocks}
+            fail = fallback = no_today = 0
+            for fut in as_completed(futures):
                 if self._stop:
                     break
-                hit = match_at(arrays, pos, d, self.pattern)
-                if hit:
+                if time.time() - self.created > JOB_MAX_SECONDS:
+                    self._stop = True
+                    self._set(status_text="筛选超时，已自动停止")
+                    break
+                stock = futures[fut]
+                try:
+                    _s, df = fut.result()
+                except Exception:  # noqa: BLE001
+                    fail += 1
                     with self.lock:
-                        self.matches.append({"code": stock["code"],
-                                             "name": stock["name"],
-                                             "date": d})
-                        count = len(self.matches)
-                    if count >= MAX_MATCHES:
-                        self._stop = True
-                        self._set(status_text=f"已达上限 {MAX_MATCHES} 条，提前结束")
+                        self.done += 1
+                        self.status_text = f"{stock['name']}（K线取数失败，已跳过）"
+                    continue
+                if df.attrs.get("source") in ("tencent", "sina"):
+                    fallback += 1
+                with self.lock:
+                    self.done += 1
+                    self.status_text = f"筛选中：{stock['name']}"
+                if df.empty:
+                    continue
+                arrays = df_to_arrays(df)
+                pos = date_positions(arrays["dates"])
+                if is_today and self.end not in pos:
+                    no_today += 1
+                for d in trading_days_in_range(arrays["dates"],
+                                               self.start_date, self.end):
+                    if self._stop:
                         break
+                    hit = match_at(arrays, pos, d, self.pattern)
+                    if hit:
+                        with self.lock:
+                            self.matches.append({"code": stock["code"],
+                                                 "name": stock["name"],
+                                                 "date": d})
+                            count = len(self.matches)
+                        if count >= MAX_MATCHES:
+                            self._stop = True
+                            self._set(status_text=f"已达上限 {MAX_MATCHES} 条，提前结束")
+                            break
+        finally:
+            pool.shutdown(wait=True, cancel_futures=True)
         if self._stop:
-            pool.shutdown(wait=False, cancel_futures=True)
             with self.lock:
                 if len(self.matches) < MAX_MATCHES:
                     self.status_text = "已停止"
                 self.running = False
         else:
-            pool.shutdown(wait=True)
             notes = []
-            if (self.end == datetime.now().strftime("%Y-%m-%d")
-                    and data.market_is_open()):
+            if is_today and data.market_is_open():
                 notes.append("当日未收盘，命中为盘中数据，收盘后可能变化")
             if no_today:
                 notes.append(f"{no_today} 只缺少当日K线")
@@ -590,17 +609,55 @@ class ScreenJob:
 
 _jobs: dict[str, ScreenJob] = {}
 _jobs_lock = threading.Lock()
+_watchdog_started = False
 
 
-def _register_job(job: ScreenJob) -> ScreenJob:
+def _running_job() -> ScreenJob | None:
     with _jobs_lock:
+        for j in _jobs.values():
+            if j.running:
+                return j
+    return None
+
+
+def _register_job(job: ScreenJob) -> ScreenJob | None:
+    with _jobs_lock:
+        for other in _jobs.values():
+            if other.running:
+                return None
         _jobs[job.id] = job
         if len(_jobs) > 8:
             finished = [j for j in _jobs.values() if not j.running]
             for j in finished[:len(_jobs) - 8]:
                 _jobs.pop(j.id, None)
+    _ensure_watchdog()
     job.thread.start()
     return job
+
+
+def _ensure_watchdog():
+    global _watchdog_started
+    with _jobs_lock:
+        if _watchdog_started:
+            return
+        _watchdog_started = True
+    threading.Thread(target=_watchdog, daemon=True).start()
+
+
+def _watchdog():
+    """清理没人查看的遗留任务，防止旧任务一直占用线程和带宽。"""
+    while True:
+        time.sleep(30)
+        now = time.time()
+        with _jobs_lock:
+            jobs = list(_jobs.values())
+        for j in jobs:
+            if not j.running:
+                continue
+            if now - j.last_seen > JOB_IDLE_STOP or now - j.created > JOB_MAX_SECONDS:
+                j.stop()
+                with j.lock:
+                    j.status_text = "长时间无操作，已自动停止"
 
 
 def _get_job(job_id: str) -> ScreenJob | None:
@@ -624,7 +681,8 @@ def _stats_bars_for(sample: dict) -> dict | None:
     beg = (hit - timedelta(days=45)).strftime("%Y%m%d")
     end = datetime.now().strftime("%Y%m%d")
     try:
-        df = data.fetch_kline(code, beg, end)
+        with _fetch_slot:
+            df = data.fetch_kline(code, beg, end)
     except Exception:  # noqa: BLE001
         return None
     if df is None or df.empty:
@@ -745,7 +803,7 @@ class StatsJob:
             self._set(total=total, status="正在采集样本K线…")
             rows = []
             done = 0
-            pool = ThreadPoolExecutor(max_workers=8)
+            pool = ThreadPoolExecutor(max_workers=4)
             futures = {pool.submit(_stats_bars_for, s): s for s in samples}
             for fut in as_completed(futures):
                 done += 1
@@ -1459,8 +1517,16 @@ class Handler(BaseHTTPRequestHandler):
             pool = {"mode": "custom", "codes": codes}
         elif mode != "all":
             pool = {"mode": "all", "exclude": {}}
+        running = _running_job()
+        if running is not None:
+            return self._json({"error": "已有筛选任务在运行，请等待完成或先停止",
+                               "job": running.id}, 409)
         job = _register_job(ScreenJob(pool, start, end, pattern,
                                       bool(body.get("force"))))
+        if job is None:
+            running = _running_job()
+            return self._json({"error": "已有筛选任务在运行，请等待完成或先停止",
+                               "job": running.id if running else ""}, 409)
         return self._json({"job": job.id})
 
     # ---- 设置 / AI ----
