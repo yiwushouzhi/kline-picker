@@ -1294,10 +1294,28 @@
   }
 
   // 图表内的确认框：用自绘弹层代替原生 confirm，避免横屏全屏时被系统弹窗打断
+  function ensureChartConfirm() {
+    let box = $("chartConfirm");
+    if (box) return box;
+    // 兼容旧缓存页面：若 HTML 里没有确认框，动态补一个到 K 线层内部
+    const sheet = $("chartSheet") || document.body;
+    box = document.createElement("div");
+    box.id = "chartConfirm";
+    box.className = "chart-confirm hidden";
+    box.innerHTML =
+      '<div class="chart-confirm-card">' +
+      '<p id="chartConfirmText"></p>' +
+      '<div class="chart-confirm-actions">' +
+      '<button id="chartConfirmCancel" type="button" class="link">取消</button>' +
+      '<button id="chartConfirmOk" type="button" class="primary">确定</button>' +
+      '</div></div>';
+    sheet.appendChild(box);
+    return box;
+  }
+
   function chartConfirm(message, okText) {
     return new Promise((resolve) => {
-      const box = $("chartConfirm");
-      if (!box) { resolve(window.confirm(message)); return; }
+      const box = ensureChartConfirm();
       $("chartConfirmText").textContent = message;
       $("chartConfirmOk").textContent = okText || "确定";
       box.classList.remove("hidden");

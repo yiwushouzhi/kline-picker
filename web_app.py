@@ -1485,10 +1485,13 @@ class Handler(BaseHTTPRequestHandler):
                 body = f.read()
         except OSError:
             return self._err(404, "页面不存在")
-        cache = ("no-cache" if rel.endswith((".html", ".js", ".css",
-                                             ".webmanifest"))
+        cache = ("no-store, no-cache, must-revalidate, max-age=0"
+                 if rel.endswith((".html", ".js", ".css", ".webmanifest"))
                  else "max-age=3600")
         headers = {"Cache-Control": cache}
+        if cache.startswith("no-store"):
+            headers["Pragma"] = "no-cache"
+            headers["Expires"] = "0"
         if extra:
             headers.update(extra)
         self._send(200, body, ctype, headers)
