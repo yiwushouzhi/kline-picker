@@ -290,6 +290,16 @@ textarea {
   padding: 11px 12px;
 }
 .row:active { background: var(--panel-2); }
+.more-row {
+  display: block;
+  width: 100%;
+  padding: 10px 0;
+  background: var(--panel);
+  border: 1px dashed var(--line);
+  border-radius: 10px;
+  color: var(--muted, #8b949e);
+  font-size: 12.5px;
+}
 .row .pick { display: none; width: 18px; height: 18px; accent-color: var(--accent); flex: none; }
 .manage .row .pick { display: block; }
 .row-main { flex: 1; min-width: 0; display: flex; align-items: baseline; gap: 8px; }

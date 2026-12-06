@@ -27,6 +27,7 @@
     job: null,
     since: 0,
     matches: [],
+    renderLimit: 120,
     scan: null,
     polling: null,
     pattern: null,
@@ -361,6 +362,7 @@
 
     S.pattern = spec;
     S.matches = [];
+    S.renderLimit = 120;
     S.since = 0;
     S.selRes.clear();
     renderResults();
@@ -459,6 +461,8 @@
     $("resCount").textContent = S.matches.length;
     $("resActions").classList.toggle("hidden", !S.manageRes);
     $("btnManageRes").textContent = S.manageRes ? "完成" : "批量";
+    const total = S.matches.length;
+    const limit = Math.min(total, S.renderLimit || 120);
     if (!S.matches.length) {
       const d = document.createElement("div");
       d.className = "empty";
@@ -467,7 +471,8 @@
       return;
     }
     const frag = document.createDocumentFragment();
-    S.matches.forEach((m, i) => {
+    for (let i = 0; i < limit; i++) {
+      const m = S.matches[i];
       const row = document.createElement("div");
       row.className = "row";
       row.dataset.i = i;
@@ -518,8 +523,18 @@
         }
       });
       frag.appendChild(row);
-    });
+    }
     box.appendChild(frag);
+    if (total > limit) {
+      const more = document.createElement("button");
+      more.className = "more-row";
+      more.textContent = `显示更多（已显示 ${limit} / ${total} 条）`;
+      more.addEventListener("click", () => {
+        S.renderLimit = Math.min(total, limit + 200);
+        renderResults();
+      });
+      box.appendChild(more);
+    }
   }
 
   function toggleResManage() {
