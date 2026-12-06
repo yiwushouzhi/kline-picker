@@ -10,7 +10,7 @@ import re
 import sys
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from datetime import datetime, timedelta
 
 import pandas as pd
@@ -486,8 +486,12 @@ def _fetch_kline_sina(code: str, beg: str, end: str) -> pd.DataFrame:
 
 
 # BaoStock：免登录账号、支持前复权；东财/腾讯被风控时作为主要来源。
+# 单连接只能串行查询，这里用 4 个常驻子进程并行，避免筛选时排队。
 _BS_LOCK = threading.Lock()
 _BS_READY = False
+_BS_POOL = None
+_BS_POOL_LOCK = threading.Lock()
+_BS_FIELDS = "date,open,high,low,close,volume,amount,turn,pctChg"
 
 
 def _bs_symbol(code: str) -> str:
@@ -498,8 +502,53 @@ def _bs_symbol(code: str) -> str:
     return "sz." + code
 
 
-def _fetch_kline_baostock(code: str, beg: str, end: str) -> pd.DataFrame:
-    """BaoStock 前复权日K；连接为全局单例，串行调用避免串包。"""
+def _bs_child_init():
+    """子进程启动时登录一次，之后复用连接。"""
+    global _BS_CHILD
+    import baostock as bs
+    _BS_CHILD = bs
+    lg = bs.login()
+    if getattr(lg, "error_code", "1") != "0":
+        _BS_CHILD = None
+
+
+def _bs_child_query(code: str, beg: str, end: str):
+    bs = globals().get("_BS_CHILD")
+    if bs is None:
+        raise RuntimeError("BaoStock 子进程未登录")
+    rs = bs.query_history_k_data_plus(
+        _bs_symbol(code), _BS_FIELDS,
+        start_date=f"{beg[:4]}-{beg[4:6]}-{beg[6:]}",
+        end_date=f"{end[:4]}-{end[4:6]}-{end[6:]}",
+        frequency="d", adjustflag="2")
+    if getattr(rs, "error_code", "1") != "0":
+        raise RuntimeError(f"BaoStock {getattr(rs, 'error_msg', '')}")
+    out = []
+    while rs.next():
+        out.append(rs.get_row_data())
+    return out
+
+
+def _bs_pool():
+    global _BS_POOL
+    with _BS_POOL_LOCK:
+        if _BS_POOL is None:
+            import multiprocessing as mp
+            _BS_POOL = ProcessPoolExecutor(
+                max_workers=4, mp_context=mp.get_context("spawn"),
+                initializer=_bs_child_init)
+        return _BS_POOL
+
+
+def _bs_rows(code: str, beg: str, end: str) -> list:
+    """优先走并行子进程；子进程不可用时退回本进程串行。"""
+    try:
+        return _bs_pool().submit(_bs_child_query, code, beg, end).result(timeout=25)
+    except Exception:  # noqa: BLE001
+        return _bs_query_inline(code, beg, end)
+
+
+def _bs_query_inline(code: str, beg: str, end: str) -> list:
     global _BS_READY
     import baostock as bs  # 延迟导入：没装时自动跳过该源
 
@@ -511,8 +560,7 @@ def _fetch_kline_baostock(code: str, beg: str, end: str) -> pd.DataFrame:
             _BS_READY = True
         try:
             rs = bs.query_history_k_data_plus(
-                _bs_symbol(code),
-                "date,open,high,low,close,volume,amount,turn,pctChg",
+                _bs_symbol(code), _BS_FIELDS,
                 start_date=f"{beg[:4]}-{beg[4:6]}-{beg[6:]}",
                 end_date=f"{end[:4]}-{end[4:6]}-{end[6:]}",
                 frequency="d", adjustflag="2")
@@ -521,9 +569,15 @@ def _fetch_kline_baostock(code: str, beg: str, end: str) -> pd.DataFrame:
             rows = []
             while rs.next():
                 rows.append(rs.get_row_data())
+            return rows
         except Exception:
             _BS_READY = False
             raise
+
+
+def _fetch_kline_baostock(code: str, beg: str, end: str) -> pd.DataFrame:
+    """BaoStock 前复权日K。"""
+    rows = _bs_rows(code, beg, end)
     if not rows:
         raise RuntimeError("BaoStock 返回空")
     df = pd.DataFrame([r[:6] for r in rows],
@@ -631,9 +685,10 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                        ).reset_index(drop=True)
         df.attrs["source"] = "eastmoney"
     else:
-        # 东财被风控时按“BaoStock（前复权）→ 新浪 → 腾讯”顺序兜底。
-        fallbacks = [("BaoStock", "baostock", _fetch_kline_baostock),
-                     ("新浪", "sina", _fetch_kline_sina),
+        # 东财被风控时按“新浪（快、可并发）→ BaoStock（前复权）→ 腾讯”兜底；
+        # 新浪是不复权数据，出现除权跳空时再单独用 BaoStock 校正。
+        fallbacks = [("新浪", "sina", _fetch_kline_sina),
+                     ("BaoStock", "baostock", _fetch_kline_baostock),
                      ("腾讯", "tencent", _fetch_kline_tencent)]
         errors = []
         all_empty = True
@@ -663,9 +718,33 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                     + "；".join(errors))
 
     df.attrs.update({"beg": beg, "end": end})
+    sliced = _slice_kline(df, beg, end)
+    if (df.attrs.get("source") == "sina" and not sliced.empty
+            and _gap_suspicious(code, sliced)):
+        # 新浪不复权：除权日会出现异常跳空，用 BaoStock 前复权数据替换
+        try:
+            alt = _fetch_kline_baostock(code, beg, end)
+            if alt is not None and not alt.empty:
+                alt.attrs.update({"beg": beg, "end": end})
+                df = alt
+                sliced = _slice_kline(alt, beg, end)
+        except Exception:  # noqa: BLE001
+            pass
     if not df.empty and not df.attrs.get("partial"):
         _write_day_cache(path, df)
-    return _slice_kline(df, beg, end)
+    return sliced
+
+
+def _gap_suspicious(code: str, df: pd.DataFrame) -> bool:
+    """判断是否疑似除权跳空（不复权数据会出现超出涨跌停限制的跳空）。"""
+    if df is None or len(df) < 3 or "pct" not in df.columns:
+        return False
+    limit = 21.5 if code.startswith(("300", "301", "688")) else 11.5
+    try:
+        pct = pd.to_numeric(df["pct"], errors="coerce").dropna()
+    except (TypeError, ValueError):
+        return False
+    return bool((pct.abs() > limit).any())
 
 
 def _num(v):
