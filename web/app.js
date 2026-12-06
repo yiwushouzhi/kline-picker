@@ -56,7 +56,9 @@
       folder_plan: null, stock_plan: null, progress: {}, editing: null,
     },
     landscape: false,
+    klineCache: new Map(),
   };
+  const KLINE_CACHE_MAX = 30;
 
   class AuthError extends Error {}
 
@@ -1095,6 +1097,14 @@
     }));
   }
 
+  function currentPos(list) {
+    const it = S.current;
+    if (!it) return -1;
+    let pos = list.findIndex((x) => x.item.code === it.code && x.item.date === it.date);
+    if (pos < 0) pos = list.findIndex((x) => x.originalIndex === it.listIndex);
+    return pos;
+  }
+
   function openChartEntry(entry) {
     const item = Object.assign({}, entry.item || {}, {
       source: entry.source || (entry.item && entry.item.source) || "results",
@@ -1107,7 +1117,7 @@
       saveViewProgress(item.folder, item.listIndex, item).catch(() => {});
     }
     renderFavList();
-    setTimeout(() => prefetchNextChart(), 350);
+    setTimeout(() => prefetchUpcomingCharts(10), 250);
   }
 
   async function saveViewProgress(folder, index, item) {
@@ -1126,35 +1136,71 @@
   function openNextFromList() {
     if (!S.current) return;
     const list = currentSourceEntries();
-    const pos = list.findIndex((x) =>
-      x.originalIndex === S.current.listIndex && x.item.code === S.current.code);
+    const pos = currentPos(list);
     if (pos < 0) return;
     const next = list[pos + 1];
     if (!next) { toast("已经是最后一条"); return; }
     openChartEntry(next);
   }
 
-  function prefetchNextChart() {
-    if (!S.current || S.chartMode !== "day") return;
+  function openPrevFromList() {
+    if (!S.current) return;
     const list = currentSourceEntries();
-    const pos = list.findIndex((x) =>
-      x.originalIndex === S.current.listIndex && x.item.code === S.current.code);
-    const next = list[pos + 1];
-    if (!next) return;
-    const it = next.item;
-    const url = "/api/kline?code=" + encodeURIComponent(it.code) +
-      "&name=" + encodeURIComponent(it.name || "") +
-      "&date=" + encodeURIComponent(it.date) +
-      "&mas=" + encodeURIComponent((S.app.ma_periods || []).join(","));
-    fetch(url, { credentials: "same-origin" }).catch(() => {});
+    const pos = currentPos(list);
+    if (pos <= 0) { toast("已经是第一条"); return; }
+    openChartEntry(list[pos - 1]);
+  }
+
+  function dayCacheKey(item, masStr) {
+    return "day|" + item.code + "|" + item.date + "|" + masStr;
+  }
+
+  function trimKlineCache() {
+    while (S.klineCache.size > KLINE_CACHE_MAX) {
+      const first = S.klineCache.keys().next().value;
+      S.klineCache.delete(first);
+    }
+  }
+
+  function prefetchUpcomingCharts(count) {
+    if (!S.current || S.chartMode !== "day") return;
+    if (S.overlay && S.overlay.secid) return;
+    if ($("chartSheet").classList.contains("hidden")) return;
+    const list = currentSourceEntries();
+    const pos = currentPos(list);
+    if (pos < 0) return;
+    const masStr = (S.app.ma_periods || []).join(",");
+    const targets = list.slice(pos + 1, pos + 1 + count).map((x) => x.item);
+    let idx = 0;
+    const worker = async () => {
+      while (idx < targets.length) {
+        const it = targets[idx++];
+        const key = dayCacheKey(it, masStr);
+        if (S.klineCache.has(key)) continue;
+        if ($("chartSheet").classList.contains("hidden")) return;
+        try {
+          const res = await fetch("/api/kline?code=" + encodeURIComponent(it.code) +
+            "&name=" + encodeURIComponent(it.name || "") +
+            "&date=" + encodeURIComponent(it.date) +
+            "&mas=" + encodeURIComponent(masStr),
+            { credentials: "same-origin" });
+          if (!res.ok) continue;
+          const d = await res.json();
+          S.klineCache.set(key, d);
+          trimKlineCache();
+        } catch (e) { /* 预加载失败忽略 */ }
+      }
+    };
+    worker();
+    worker();
   }
 
   function deleteCurrentFromSource() {
     const item = S.current;
     if (!item) return;
     const list = currentSourceEntries();
-    const pos = list.findIndex((x) =>
-      x.originalIndex === item.listIndex && x.item.code === item.code);
+    const pos = currentPos(list);
+    const next = list[pos + 1] || list[pos - 1] || null;
     if (item.source === "fav") {
       if (!confirm("从当前收藏夹删除这只个股？")) return;
       api("/api/favorites/delete", {
@@ -1174,7 +1220,6 @@
         .map((i) => i > idx ? i - 1 : i));
       renderResults();
     }
-    const next = list[pos + 1] || list[pos - 1];
     if (next) openChartEntry(next); else closeChart();
   }
 
@@ -1215,6 +1260,14 @@
     $("chartActions").classList.toggle("hidden", S.chartMode !== "day");
   }
 
+  function applyDayChart(d) {
+    d.reveal_after = (S.meta && S.meta.reveal_after) || 5;
+    S.chart.setOptions(chartOptions());
+    S.chart.setData(d);
+    renderLegend(d.mas, d.overlay);
+    updateRevealInfo();
+  }
+
   function loadChart() {
     const item = S.current;
     if (!item) return;
@@ -1222,11 +1275,22 @@
     const base = "code=" + encodeURIComponent(item.code) +
       "&name=" + encodeURIComponent(item.name || "") +
       "&date=" + encodeURIComponent(item.date);
+    const masStr = (S.app.ma_periods || []).join(",");
+    const useOverlay = !!(S.overlay && S.overlay.secid);
     let url;
     if (S.chartMode === "day") {
+      if (!useOverlay) {
+        const hit = S.klineCache.get(dayCacheKey(item, masStr));
+        if (hit) {
+          $("ohlcBar").textContent = "单指拖动平移，双指缩放；点K线看明细";
+          applyDayChart(hit);
+          setTimeout(() => prefetchUpcomingCharts(10), 120);
+          return;
+        }
+      }
       url = "/api/kline?" + base +
-        "&mas=" + encodeURIComponent((S.app.ma_periods || []).join(","));
-      if (S.overlay && S.overlay.secid) {
+        "&mas=" + encodeURIComponent(masStr);
+      if (useOverlay) {
         url += "&overlay_secid=" + encodeURIComponent(S.overlay.secid) +
           "&overlay_code=" + encodeURIComponent(S.overlay.code) +
           "&overlay_name=" + encodeURIComponent(S.overlay.name) +
@@ -1240,10 +1304,11 @@
     api(url).then((d) => {
       if (seq !== S.chartSeq) return;
       if (S.chartMode === "day") {
-        d.reveal_after = (S.meta && S.meta.reveal_after) || 5;
-        S.chart.setOptions(chartOptions());
-        S.chart.setData(d);
-        renderLegend(d.mas, d.overlay);
+        if (!useOverlay) {
+          S.klineCache.set(dayCacheKey(item, masStr), d);
+          trimKlineCache();
+        }
+        applyDayChart(d);
       } else {
         if (d.mode && d.mode !== "trend") {
           const want = d.mode === "min5" ? "5" : "1";
@@ -1404,12 +1469,13 @@
     const prev = document.querySelector('.chart-actions [data-act="prev"]');
     const next = document.querySelector('.chart-actions [data-act="next"]');
     if (prev) prev.disabled = st.revealEnd <= st.matchIdx;
-    if (next) {
-      const list = currentSourceEntries();
-      const pos = list.findIndex((x) =>
-        x.originalIndex === S.current.listIndex && x.item.code === S.current.code);
-      next.disabled = pos < 0 || pos >= list.length - 1;
-    }
+    const list = currentSourceEntries();
+    const pos = currentPos(list);
+    if (next) next.disabled = st.revealEnd >= st.last;
+    const prevStock = document.querySelector('.chart-actions [data-act="prevstock"]');
+    const nextStock = document.querySelector('.chart-actions [data-act="nextstock"]');
+    if (prevStock) prevStock.disabled = pos <= 0;
+    if (nextStock) nextStock.disabled = pos < 0 || pos >= list.length - 1;
   }
 
   async function favoriteCurrent() {
@@ -2090,8 +2156,11 @@
     document.querySelectorAll(".chart-actions button[data-act]").forEach((b) => {
       b.addEventListener("click", () => {
         if (!S.chart) return;
-        if (b.dataset.act === "prev") { S.chart.prevDay(); updateRevealInfo(); }
-        else if (b.dataset.act === "next") { openNextFromList(); }
+        const act = b.dataset.act;
+        if (act === "prev") { S.chart.prevDay(); updateRevealInfo(); }
+        else if (act === "next") { S.chart.nextDay(); updateRevealInfo(); }
+        else if (act === "prevstock") openPrevFromList();
+        else if (act === "nextstock") openNextFromList();
         else { S.chart.reset(); updateRevealInfo(); }
       });
     });

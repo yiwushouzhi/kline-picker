@@ -379,12 +379,12 @@ textarea {
 .ohlc .d { color: var(--down); }
 .chart-actions {
   flex: none;
-  display: flex;
-  gap: 9px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
   padding: 4px 14px 10px;
 }
 .chart-actions button {
-  flex: 1;
   background: var(--panel);
   border: 1px solid var(--line);
   border-radius: 10px;
@@ -696,10 +696,17 @@ body.chart-landscape #chartSheet {
   background: #000;
 }
 body.chart-landscape #chartSheet .sheet-head { padding: 6px 12px; }
-body.chart-landscape #chartSheet .chart-tools,
 body.chart-landscape #chartSheet .legend,
 body.chart-landscape #chartSheet .ohlc,
 body.chart-landscape #chartSheet #revealInfo { display: none; }
+body.chart-landscape #chartSheet .chart-tools {
+  flex-direction: row;
+  justify-content: flex-end;
+  padding: 4px 10px 0;
+}
+body.chart-landscape #chartSheet .chart-tools .seg,
+body.chart-landscape #chartSheet #chartOverlay,
+body.chart-landscape #chartSheet #chartFit { display: none; }
 body.chart-landscape #chartSheet .chart-actions { padding: 4px 10px 8px; }
 body.chart-landscape #chartSheet .chart-actions button { padding: 9px 0; font-size: 13px; }
 body.chart-landscape #chartSheet .chart-wrap { min-height: 0; }

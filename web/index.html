@@ -321,6 +321,7 @@
     <div class="chart-tools-row">
       <select id="chartOverlay"><option value="">不叠加</option></select>
       <button id="chartFit">全图</button>
+      <button id="chartLandscape" type="button">横屏</button>
     </div>
   </div>
   <div id="chartLegend" class="legend"></div>
@@ -328,11 +329,11 @@
   <div id="ohlcBar" class="ohlc">单指拖动平移，双指缩放；点K线看明细</div>
   <div class="chart-actions" id="chartActions">
     <button data-act="prev">下一日</button>
-    <button data-act="reset">重置</button>
-    <button data-act="next">下一条</button>
-    <button id="chartLandscape" type="button">横屏</button>
     <button id="chartPlan" type="button">操作</button>
+    <button data-act="prevstock">上一条</button>
+    <button data-act="reset">重置</button>
     <button id="chartDelete" type="button" class="danger-text">删除</button>
+    <button data-act="nextstock">下一条</button>
   </div>
   <div id="revealInfo" class="status muted"></div>
 </div>
