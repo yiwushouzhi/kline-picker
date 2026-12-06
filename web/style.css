@@ -698,26 +698,34 @@ input[type="color"] {
 .plan-actions #planSave { background: var(--accent); color: #fff; border-color: var(--accent); }
 
 /* ---------- K线横屏沉浸 ---------- */
-body.chart-landscape { overscroll-behavior: none; }
+body.chart-landscape { overscroll-behavior: none; background: #fff; }
 body.chart-landscape #chartSheet {
   z-index: 90;
   padding: 0;
-  background: #000;
+  background: #fff;
+  color: #1f2328;
 }
-body.chart-landscape #chartSheet .sheet-head { padding: 6px 12px; }
+body.chart-landscape #chartSheet .sheet-head {
+  padding: 6px 12px;
+  background: #fff;
+  border-bottom-color: #e2e5ea;
+}
+body.chart-landscape #chartSheet .sheet-head .link,
+body.chart-landscape #chartSheet .sheet-title b { color: #1f2328; }
+body.chart-landscape #chartSheet .sheet-title span { color: #6b7280; }
 body.chart-landscape #chartSheet .legend,
 body.chart-landscape #chartSheet .ohlc,
-body.chart-landscape #chartSheet #revealInfo { display: none; }
-body.chart-landscape #chartSheet .chart-tools {
-  flex-direction: row;
-  justify-content: flex-end;
-  padding: 4px 10px 0;
-}
-body.chart-landscape #chartSheet .chart-tools .seg,
-body.chart-landscape #chartSheet #chartOverlay,
-body.chart-landscape #chartSheet #chartFit { display: none; }
+body.chart-landscape #chartSheet #revealInfo,
+body.chart-landscape #chartSheet .chart-tools { display: none; }
 body.chart-landscape #chartSheet .chart-actions { padding: 4px 10px 8px; }
-body.chart-landscape #chartSheet .chart-actions button { padding: 9px 0; font-size: 13px; }
+body.chart-landscape #chartSheet .chart-actions button {
+  padding: 9px 0;
+  font-size: 13px;
+  background: #f5f7fa;
+  border-color: #d8dde5;
+  color: #1f2328;
+}
+body.chart-landscape #chartSheet .chart-actions button.danger-text { color: #b4232b; }
 body.chart-landscape #chartSheet .chart-wrap { min-height: 0; }
 
 /* 实际横屏时，让K线尽量占满 */

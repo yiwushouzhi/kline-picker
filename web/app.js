@@ -182,7 +182,8 @@
 
   function chartOptions() {
     const a = S.app || normalizeApp({});
-    const bg = a.chart_bg || THEME_BG[a.theme] || "";
+    const bg = S.landscape ? "#ffffff"
+      : (a.chart_bg || THEME_BG[a.theme] || "");
     return {
       light: bgIsLight(bg),
       chartBg: bg,
@@ -1246,6 +1247,7 @@
       S.landscape = false;
       document.body.classList.remove("chart-landscape");
       $("chartLandscape").textContent = "横屏";
+      if (S.chart) S.chart.setOptions(chartOptions());
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     }
     $("chartSheet").classList.add("hidden");
@@ -1673,6 +1675,7 @@
     S.landscape = !S.landscape;
     document.body.classList.toggle("chart-landscape", S.landscape);
     $("chartLandscape").textContent = S.landscape ? "竖屏" : "横屏";
+    if (S.chart) S.chart.setOptions(chartOptions());
     const el = $("chartSheet");
     const done = () => setTimeout(() => { if (S.chart) S.chart.resize(); }, 120);
     if (S.landscape && el.requestFullscreen) {
