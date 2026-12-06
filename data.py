@@ -439,19 +439,22 @@ def _fetch_kline_tencent(code: str, beg: str, end: str) -> pd.DataFrame:
 
 
 def _fetch_kline_sina(code: str, beg: str, end: str) -> pd.DataFrame:
-    """新浪日K第三备用源，用于分散腾讯的并发与限流。"""
+    """新浪日K备用源；接口只支持“最近 N 根”，需按今天倒推根数再裁剪。"""
     start = datetime.strptime(beg, "%Y%m%d")
     finish = datetime.strptime(end, "%Y%m%d")
-    count = min(2400, max(320, int((finish - start).days * 0.8) + 20))
+    # 新浪没有起止日期参数，datalen 是从最新交易日往前取的根数，
+    # 因此要按“今天 - beg”估算，而不是按筛选区间长度（否则历史区间取不到数据）。
+    ref = max(datetime.now(), finish)
+    count = min(2400, max(320, int((ref - start).days * 0.8) + 20))
     params = {"symbol": _sina_symbol(code), "scale": 240,
               "ma": "no", "datalen": count}
     last_err = None
-    for attempt in range(2):
+    for attempt in range(3):
         try:
             resp = _session().get(
                 _SINA_MIN_URL, params=params,
                 headers={"Referer": "https://finance.sina.com.cn/"},
-                timeout=(5, 10))
+                timeout=(5, 15))
             resp.raise_for_status()
             rows = resp.json()
             if not isinstance(rows, list) or not rows:
@@ -471,9 +474,65 @@ def _fetch_kline_sina(code: str, beg: str, end: str) -> pd.DataFrame:
             return df
         except Exception as e:  # noqa: BLE001
             last_err = e
-            if attempt == 0:
-                time.sleep(0.2)
+            if attempt < 2:
+                time.sleep(0.4 * (attempt + 1))
     raise RuntimeError(str(last_err))
+
+
+# BaoStock：免登录账号、支持前复权；东财/腾讯被风控时作为主要来源。
+_BS_LOCK = threading.Lock()
+_BS_READY = False
+
+
+def _bs_symbol(code: str) -> str:
+    if code.startswith(("5", "6", "9")):
+        return "sh." + code
+    if code.startswith(("4", "8")):
+        return "bj." + code
+    return "sz." + code
+
+
+def _fetch_kline_baostock(code: str, beg: str, end: str) -> pd.DataFrame:
+    """BaoStock 前复权日K；连接为全局单例，串行调用避免串包。"""
+    global _BS_READY
+    import baostock as bs  # 延迟导入：没装时自动跳过该源
+
+    with _BS_LOCK:
+        if not _BS_READY:
+            lg = bs.login()
+            if getattr(lg, "error_code", "1") != "0":
+                raise RuntimeError(f"BaoStock 登录失败：{getattr(lg, 'error_msg', '')}")
+            _BS_READY = True
+        try:
+            rs = bs.query_history_k_data_plus(
+                _bs_symbol(code),
+                "date,open,high,low,close,volume,amount,turn,pctChg",
+                start_date=f"{beg[:4]}-{beg[4:6]}-{beg[6:]}",
+                end_date=f"{end[:4]}-{end[4:6]}-{end[6:]}",
+                frequency="d", adjustflag="2")
+            if getattr(rs, "error_code", "1") != "0":
+                raise RuntimeError(f"BaoStock {getattr(rs, 'error_msg', '')}")
+            rows = []
+            while rs.next():
+                rows.append(rs.get_row_data())
+        except Exception:
+            _BS_READY = False
+            raise
+    if not rows:
+        raise RuntimeError("BaoStock 返回空")
+    df = pd.DataFrame([r[:6] for r in rows],
+                      columns=["date", "open", "high", "low", "close", "volume"])
+    df["volume"] = pd.to_numeric(df["volume"], errors="coerce") / 100  # 股→手
+    df = _finish_day_df(df, "baostock")
+    try:
+        df["amount"] = pd.to_numeric([r[6] for r in rows], errors="coerce")
+        df["turnover"] = pd.to_numeric([r[7] for r in rows], errors="coerce")
+        pct = pd.to_numeric([r[8] for r in rows], errors="coerce")
+        if pct.notna().any():
+            df["pct"] = pct
+    except (IndexError, ValueError):
+        pass
+    return df
 
 
 def fetch_board_list(limit: int = 120) -> list[tuple[str, str]]:
@@ -564,11 +623,10 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                        ).reset_index(drop=True)
         df.attrs["source"] = "eastmoney"
     else:
-        # 按股票代码分散两个备用源，避免主源异常时同时打满单一平台。
-        fallbacks = [("腾讯", "tencent", _fetch_kline_tencent),
-                     ("新浪", "sina", _fetch_kline_sina)]
-        if int(code[-2:]) % 2:
-            fallbacks.reverse()
+        # 东财被风控时按“BaoStock（前复权）→ 新浪 → 腾讯”顺序兜底。
+        fallbacks = [("BaoStock", "baostock", _fetch_kline_baostock),
+                     ("新浪", "sina", _fetch_kline_sina),
+                     ("腾讯", "tencent", _fetch_kline_tencent)]
         errors = []
         for label, source_key, fetcher in fallbacks:
             if not _source_available(source_key):

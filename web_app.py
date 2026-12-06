@@ -557,7 +557,7 @@ class ScreenJob:
                         self.done += 1
                         self.status_text = f"{stock['name']}（K线取数失败，已跳过）"
                     continue
-                if df.attrs.get("source") in ("tencent", "sina"):
+                if df.attrs.get("source") != "eastmoney":
                     fallback += 1
                 with self.lock:
                     self.done += 1
