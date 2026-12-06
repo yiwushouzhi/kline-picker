@@ -535,7 +535,7 @@ def _bs_pool():
         if _BS_POOL is None:
             import multiprocessing as mp
             _BS_POOL = ProcessPoolExecutor(
-                max_workers=4, mp_context=mp.get_context("spawn"),
+                max_workers=3, mp_context=mp.get_context("spawn"),
                 initializer=_bs_child_init)
         return _BS_POOL
 
