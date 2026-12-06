@@ -430,16 +430,19 @@
         if (o == null || c == null || h == null || l == null) continue;
         const color = c >= o ? this.opts.up : this.opts.down;
         const cx = x(i);
+        // 影线和实体共用同一个像素中心，避免影线偏到实体右侧
+        const cc = Math.floor(cx) + 0.5;
+        const bodyW = Math.max(1, Math.min(9, Math.round(step * 0.62)));
         ctx.strokeStyle = color;
         ctx.lineWidth = 1;
         ctx.beginPath();
-        ctx.moveTo(Math.round(cx) + 0.5, y(h));
-        ctx.lineTo(Math.round(cx) + 0.5, y(l));
+        ctx.moveTo(cc, y(h));
+        ctx.lineTo(cc, y(l));
         ctx.stroke();
         const top = y(Math.max(o, c));
         const bot = y(Math.min(o, c));
         ctx.fillStyle = color;
-        ctx.fillRect(cx - bw / 2, top, bw, Math.max(1, bot - top));
+        ctx.fillRect(cc - bodyW / 2, top, bodyW, Math.max(1, bot - top));
       }
 
       // 叠加指数/板块：按可视区自身高低点缩放
