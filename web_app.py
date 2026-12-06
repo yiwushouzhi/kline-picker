@@ -36,6 +36,8 @@ from dsl import (CompiledPattern, PatternError, date_positions, df_to_arrays,
                  match_at, trading_days_in_range)
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
+mimetypes.add_type("application/manifest+json", ".webmanifest")
+mimetypes.add_type("image/png", ".png")
 SETTINGS_FILE = os.path.join(data.app_data_dir(), "web_settings.json")
 PASSWORD_FILE = os.path.join(data.app_data_dir(), "web_password.txt")
 FAVORITES_FILE = os.path.join(data.app_data_dir(), "favorites.json")
@@ -1165,6 +1167,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._static("index.html")
         if path.startswith("/static/"):
             return self._static(path[len("/static/"):])
+        if path == "/sw.js":
+            return self._static("sw.js", {"Service-Worker-Allowed": "/"})
+        if path == "/manifest.webmanifest":
+            return self._static("manifest.webmanifest")
         if path == "/api/meta":
             if self._need_auth():
                 return
@@ -1381,7 +1387,7 @@ class Handler(BaseHTTPRequestHandler):
         return self._err(404, "接口不存在")
 
     # ---- 静态文件 ----
-    def _static(self, rel: str):
+    def _static(self, rel: str, extra: dict | None = None):
         rel = rel.replace("\\", "/").lstrip("/")
         full = os.path.realpath(os.path.join(WEB_DIR, rel))
         if not full.startswith(os.path.realpath(WEB_DIR) + os.sep):
@@ -1390,15 +1396,21 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "页面不存在")
         ctype = mimetypes.guess_type(full)[0] or "application/octet-stream"
         if ctype.startswith("text/") or ctype in (
-                "application/javascript", "application/json"):
+                "application/javascript", "application/json",
+                "application/manifest+json"):
             ctype += "; charset=utf-8"
         try:
             with open(full, "rb") as f:
                 body = f.read()
         except OSError:
             return self._err(404, "页面不存在")
-        cache = "no-cache" if rel.endswith((".html", ".js", ".css")) else "max-age=3600"
-        self._send(200, body, ctype, {"Cache-Control": cache})
+        cache = ("no-cache" if rel.endswith((".html", ".js", ".css",
+                                             ".webmanifest"))
+                 else "max-age=3600")
+        headers = {"Cache-Control": cache}
+        if extra:
+            headers.update(extra)
+        self._send(200, body, ctype, headers)
 
     # ---- 登录 ----
     def _login(self, body: dict):
