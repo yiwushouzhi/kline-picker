@@ -460,7 +460,6 @@
     box.classList.toggle("manage", S.manageRes);
     $("resCount").textContent = S.matches.length;
     $("resActions").classList.toggle("hidden", !S.manageRes);
-    $("btnManageRes").textContent = S.manageRes ? "完成" : "批量";
     const total = S.matches.length;
     const limit = Math.min(total, S.renderLimit || 120);
     if (!S.matches.length) {
@@ -548,6 +547,30 @@
     const folders = (S.fav.folders && S.fav.folders.length)
       ? S.fav.folders : ((S.meta && S.meta.folders) || []);
     return f && folders.includes(f) ? f : "";
+  }
+
+  async function favoriteAllResults() {
+    if (!S.matches.length) { toast("还没有筛选结果"); return; }
+    let folder = linkedFolder(S.pattern);
+    if (!folder) folder = await askFolder("全部加入收藏夹");
+    if (!folder) return;
+    const pname = S.pattern ? S.pattern.name : "自定义条件";
+    try {
+      const r = await api("/api/favorites/add_bulk", {
+        method: "POST",
+        body: JSON.stringify({
+          folder, pattern_name: pname, pattern: S.pattern,
+          items: S.matches.map((m) => ({
+            code: m.code, name: m.name, date: m.date,
+          })),
+        }),
+      });
+      toast(`已加入「${r.folder}」：新增 ${r.added} 条` +
+        (r.duplicate ? `，重复 ${r.duplicate} 条` : ""));
+      await loadFavorites();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
   }
 
   async function favoriteSelected() {
@@ -2121,7 +2144,7 @@
     $("btnDelCond").addEventListener("click", deleteCondition);
     $("btnScan").addEventListener("click", () => startScreen(false));
 
-    $("btnManageRes").addEventListener("click", toggleResManage);
+    $("btnFavAll").addEventListener("click", favoriteAllResults);
     $("resAll").addEventListener("change", () => {
       S.selRes.clear();
       if ($("resAll").checked) S.matches.forEach((_m, i) => S.selRes.add(i));
@@ -2184,6 +2207,10 @@
     $("chartOverlay").addEventListener("change", onOverlayChanged);
     document.querySelectorAll("#chartModes button").forEach((b) => {
       b.addEventListener("click", () => onChartMode(b.dataset.mode));
+    });
+    // 兼容旧缓存页面：早期版本把“下一日”按钮误标成了 prev
+    document.querySelectorAll('.chart-actions button[data-act="prev"]').forEach((b) => {
+      if (b.textContent.trim() === "下一日") b.dataset.act = "next";
     });
     document.querySelectorAll(".chart-actions button[data-act]").forEach((b) => {
       b.addEventListener("click", () => {

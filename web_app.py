@@ -1441,6 +1441,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._stats_start(body, "run")
         if path == "/api/favorites/add":
             return self._fav_add(body)
+        if path == "/api/favorites/add_bulk":
+            return self._fav_add_bulk(body)
         if path == "/api/favorites/delete":
             return self._fav_delete(body)
         if path == "/api/favorites/folder":
@@ -1796,6 +1798,46 @@ class Handler(BaseHTTPRequestHandler):
                       "added": datetime.now().strftime("%Y-%m-%d %H:%M")})
         _write_fav_data(folders, items)
         return self._json({"ok": True, "folder": folder, "folders": folders})
+
+    def _fav_add_bulk(self, body: dict):
+        """把当前筛选结果整批加入指定收藏夹。"""
+        raw = body.get("items")
+        if not isinstance(raw, list) or not raw:
+            return self._err(400, "没有可收藏的结果")
+        pname = str(body.get("pattern_name") or "自定义条件").strip()
+        spec = body.get("pattern") if isinstance(body.get("pattern"), dict) else None
+        folders, items = _read_fav_data()
+        folder = str(body.get("folder") or "").strip()
+        if not folder:
+            linked = str((_load_patterns_file().get(pname) or {}).get("fav_folder", ""))
+            folder = linked if linked in folders else DEFAULT_FAV_FOLDER
+        if folder not in folders:
+            folders.append(folder)
+        existing = {(it.get("code"), it.get("date"), it.get("pattern_name"),
+                     it.get("folder")) for it in items}
+        added = dup = 0
+        stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
+        for it in raw:
+            if not isinstance(it, dict):
+                continue
+            code = str(it.get("code") or "").strip()
+            date = str(it.get("date") or "").strip()
+            if not code or not date:
+                continue
+            key = (code, date, pname, folder)
+            if key in existing:
+                dup += 1
+                continue
+            existing.add(key)
+            items.append({"code": code,
+                          "name": str(it.get("name") or code),
+                          "date": date, "pattern_name": pname,
+                          "pattern": spec, "folder": folder,
+                          "added": stamp})
+            added += 1
+        _write_fav_data(folders, items)
+        return self._json({"ok": True, "folder": folder, "folders": folders,
+                           "added": added, "duplicate": dup})
 
     def _fav_delete(self, body: dict):
         keys = body.get("keys") or []
