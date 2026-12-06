@@ -300,8 +300,14 @@ def _day_cache_path(code: str) -> str:
     return os.path.join(CACHE_DIR, f"{code}_day.pkl")
 
 
+# 缓存格式/取数逻辑变更时递增，旧缓存自动作废（避免沿用错误区间或错误复权数据）。
+_DAY_CACHE_VER = 2
+
+
 def _write_day_cache(path: str, df: pd.DataFrame):
     """原子写入，避免图表与筛选同时读写造成缓存损坏。"""
+    df = df.copy()
+    df.attrs["cache_ver"] = _DAY_CACHE_VER
     tmp = f"{path}.{threading.get_ident()}.tmp"
     try:
         with open(tmp, "wb") as f:
@@ -527,9 +533,9 @@ def _fetch_kline_baostock(code: str, beg: str, end: str) -> pd.DataFrame:
     try:
         df["amount"] = pd.to_numeric([r[6] for r in rows], errors="coerce")
         df["turnover"] = pd.to_numeric([r[7] for r in rows], errors="coerce")
-        pct = pd.to_numeric([r[8] for r in rows], errors="coerce")
+        pct = pd.Series(pd.to_numeric([r[8] for r in rows], errors="coerce"))
         if pct.notna().any():
-            df["pct"] = pct
+            df["pct"] = pct.to_numpy()
     except (IndexError, ValueError):
         pass
     return df
@@ -574,6 +580,8 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                     continue
                 with open(cached_path, "rb") as f:
                     cached = pickle.load(f)
+                if cached.attrs.get("cache_ver") != _DAY_CACHE_VER:
+                    continue
                 # 当日未收盘：早盘写入的半根K线不能复用一整天
                 if _today_bar_cache_stale(cached, mtime):
                     continue
@@ -628,8 +636,10 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                      ("新浪", "sina", _fetch_kline_sina),
                      ("腾讯", "tencent", _fetch_kline_tencent)]
         errors = []
+        all_empty = True
         for label, source_key, fetcher in fallbacks:
             if not _source_available(source_key):
+                all_empty = False
                 errors.append(f"{label}暂时熔断")
                 continue
             try:
@@ -637,12 +647,20 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                 _source_result(source_key, True)
                 break
             except Exception as e:  # noqa: BLE001
-                _source_result(source_key, False)
+                # “返回空”通常是该股在区间内没上市/停牌，不代表数据源故障，不参与熔断统计
+                if "返回空" not in str(e):
+                    _source_result(source_key, False)
+                    all_empty = False
                 errors.append(f"{label} {e}")
         else:
-            raise RuntimeError(
-                f"获取 {code} K线失败：东财 {em_err}；"
-                + "；".join(errors))
+            if all_empty:
+                # 各源都表示该区间无数据：返回空表，属于“无数据”而不是取数失败
+                df = pd.DataFrame(columns=KLINE_FIELDS)
+                df.attrs["source"] = "none"
+            else:
+                raise RuntimeError(
+                    f"获取 {code} K线失败：东财 {em_err}；"
+                    + "；".join(errors))
 
     df.attrs.update({"beg": beg, "end": end})
     if not df.empty and not df.attrs.get("partial"):
