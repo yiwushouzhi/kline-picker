@@ -11,7 +11,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261207c">
+<link rel="stylesheet" href="/static/style.css?v=20261207d">
 </head>
 <body class="theme-dark density-normal">
 
@@ -342,6 +342,15 @@
     <button data-act="nextstock">下一条</button>
   </div>
   <div id="revealInfo" class="status muted"></div>
+  <div id="chartConfirm" class="chart-confirm hidden">
+    <div class="chart-confirm-card">
+      <p id="chartConfirmText">确定删除？</p>
+      <div class="chart-confirm-actions">
+        <button id="chartConfirmCancel" type="button" class="link">取消</button>
+        <button id="chartConfirmOk" type="button" class="primary">删除</button>
+      </div>
+    </div>
+  </div>
 </div>
 
 <!-- 收藏夹选择 -->
@@ -397,7 +406,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261207c"></script>
-<script src="/static/app.js?v=20261207c"></script>
+<script src="/static/chart.js?v=20261207d"></script>
+<script src="/static/app.js?v=20261207d"></script>
 </body>
 </html>

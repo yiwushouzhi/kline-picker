@@ -437,6 +437,28 @@ textarea {
 }
 .modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 6px; }
 
+/* 图表内确认框：放在 K 线全屏层内部，横屏时不会退出全屏 */
+.chart-confirm {
+  position: fixed;
+  inset: 0;
+  z-index: 120;
+  background: rgba(0, 0, 0, .55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 24px;
+}
+.chart-confirm-card {
+  width: 100%;
+  max-width: 300px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  padding: 18px;
+}
+.chart-confirm-card p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; }
+.chart-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
 .toast {
   position: fixed;
   left: 50%;

@@ -1293,14 +1293,38 @@
     worker();
   }
 
-  function deleteCurrentFromSource() {
+  // 图表内的确认框：用自绘弹层代替原生 confirm，避免横屏全屏时被系统弹窗打断
+  function chartConfirm(message, okText) {
+    return new Promise((resolve) => {
+      const box = $("chartConfirm");
+      if (!box) { resolve(window.confirm(message)); return; }
+      $("chartConfirmText").textContent = message;
+      $("chartConfirmOk").textContent = okText || "确定";
+      box.classList.remove("hidden");
+      const done = (val) => {
+        box.classList.add("hidden");
+        $("chartConfirmOk").removeEventListener("click", onOk);
+        $("chartConfirmCancel").removeEventListener("click", onCancel);
+        box.removeEventListener("click", onBackdrop);
+        resolve(val);
+      };
+      const onOk = () => done(true);
+      const onCancel = () => done(false);
+      const onBackdrop = (e) => { if (e.target === box) done(false); };
+      $("chartConfirmOk").addEventListener("click", onOk);
+      $("chartConfirmCancel").addEventListener("click", onCancel);
+      box.addEventListener("click", onBackdrop);
+    });
+  }
+
+  async function deleteCurrentFromSource() {
     const item = S.current;
     if (!item) return;
     const list = currentSourceEntries();
     const pos = currentPos(list);
     const next = list[pos + 1] || list[pos - 1] || null;
     if (item.source === "fav") {
-      if (!confirm("从当前收藏夹删除这只个股？")) return;
+      if (!(await chartConfirm("从当前收藏夹删除这只个股？", "删除"))) return;
       api("/api/favorites/delete", {
         method: "POST",
         body: JSON.stringify({ keys: [{
@@ -1311,7 +1335,7 @@
         if (!(e instanceof AuthError)) toast(e.message);
       });
     } else {
-      if (!confirm("从当前筛选结果列表移除这只个股？")) return;
+      if (!(await chartConfirm("从当前筛选结果列表移除这只个股？", "删除"))) return;
       const idx = item.listIndex;
       S.matches.splice(idx, 1);
       S.selRes = new Set([...S.selRes].filter((i) => i !== idx)
@@ -2278,6 +2302,10 @@
     $("chartDelete").addEventListener("click", deleteCurrentFromSource);
     document.addEventListener("keydown", (e) => {
       if ($("chartSheet").classList.contains("hidden") || !S.chart) return;
+      if (!$("chartConfirm").classList.contains("hidden")) {
+        if (e.key === "Escape") $("chartConfirmCancel").click();
+        return;
+      }
       if (e.key === "ArrowLeft") { S.chart.prevDay(); updateRevealInfo(); }
       if (e.key === "ArrowRight") { S.chart.nextDay(); updateRevealInfo(); }
       if (e.key === "Escape") {
