@@ -380,8 +380,8 @@ textarea {
 .chart-actions {
   flex: none;
   display: grid;
-  grid-template-columns: repeat(6, 1fr);
-  gap: 5px;
+  grid-template-columns: repeat(7, 1fr);
+  gap: 4px;
   padding: 3px 8px 5px;
 }
 .chart-actions button {
@@ -389,7 +389,7 @@ textarea {
   border: 1px solid var(--line);
   border-radius: 7px;
   padding: 7px 0;
-  font-size: 12.5px;
+  font-size: 12px;
   white-space: nowrap;
 }
 .chart-actions button:active { background: var(--panel-2); }
