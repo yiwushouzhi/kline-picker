@@ -2086,6 +2086,11 @@
 
   // ---------------- 绑定 ----------------
   function bind() {
+    // 先绑导航，保证后续任何绑定异常都不会让底部标签失效
+    [["tabScreen", "screen"], ["tabFav", "fav"],
+     ["tabStats", "stats"], ["tabSettings", "settings"]].forEach(([id, name]) => {
+      $(id)?.addEventListener("click", () => switchTab(name));
+    });
     $("loginBtn").addEventListener("click", doLogin);
     $("pwdInput").addEventListener("keydown", (e) => {
       if (e.key === "Enter") doLogin();
@@ -2144,15 +2149,20 @@
     $("btnDelCond").addEventListener("click", deleteCondition);
     $("btnScan").addEventListener("click", () => startScreen(false));
 
-    $("btnFavAll").addEventListener("click", favoriteAllResults);
-    $("resAll").addEventListener("change", () => {
+    // 兼容旧页面：老版本 HTML 里这个按钮叫“批量”，新版叫“加收藏”，两者都指向全部收藏
+    const favAllBtn = $("btnFavAll") || $("btnManageRes");
+    if (favAllBtn) {
+      favAllBtn.textContent = "加收藏";
+      favAllBtn.addEventListener("click", favoriteAllResults);
+    }
+    $("resAll")?.addEventListener("change", () => {
       S.selRes.clear();
       if ($("resAll").checked) S.matches.forEach((_m, i) => S.selRes.add(i));
       renderResults();
     });
-    $("btnFavSel").addEventListener("click", favoriteSelected);
-    $("btnDelSel").addEventListener("click", removeSelectedResults);
-    $("btnResInvert").addEventListener("click", invertResSelection);
+    $("btnFavSel")?.addEventListener("click", favoriteSelected);
+    $("btnDelSel")?.addEventListener("click", removeSelectedResults);
+    $("btnResInvert")?.addEventListener("click", invertResSelection);
 
     $("btnManageFav").addEventListener("click", toggleFavManage);
     document.querySelectorAll("#favViewMode button").forEach((b) => {
@@ -2173,11 +2183,6 @@
     $("btnFavCopy").addEventListener("click", copySelectedFavorites);
     $("btnFavMove").addEventListener("click", moveSelectedFavorites);
     $("btnFavDel").addEventListener("click", deleteSelectedFavorites);
-
-    $("tabScreen").addEventListener("click", () => switchTab("screen"));
-    $("tabFav").addEventListener("click", () => switchTab("fav"));
-    $("tabStats").addEventListener("click", () => switchTab("stats"));
-    $("tabSettings").addEventListener("click", () => switchTab("settings"));
 
     $("btnStatsRefresh").addEventListener("click", refreshStatsSources);
     $("statsSource").addEventListener("change", updateStatsSample);
@@ -2345,6 +2350,10 @@
       if (!(e instanceof AuthError)) showLogin("无法连接服务端");
     }
   }
+
+  window.addEventListener("error", (e) => {
+    try { toast("脚本错误：" + (e.message || "未知错误")); } catch (_) { /* 忽略 */ }
+  });
 
   document.addEventListener("DOMContentLoaded", init);
 
