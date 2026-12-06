@@ -1800,12 +1800,23 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "folder": folder, "folders": folders})
 
     def _fav_add_bulk(self, body: dict):
-        """把当前筛选结果整批加入指定收藏夹。"""
-        raw = body.get("items")
-        if not isinstance(raw, list) or not raw:
-            return self._err(400, "没有可收藏的结果")
+        """把筛选结果整批加入指定收藏夹。
+
+        传 job 时以服务端任务里的全部命中为准，避免前端只拿到部分批次。
+        """
         pname = str(body.get("pattern_name") or "自定义条件").strip()
         spec = body.get("pattern") if isinstance(body.get("pattern"), dict) else None
+        job_id = str(body.get("job") or "").strip()
+        raw = body.get("items")
+        if job_id:
+            job = _get_job(job_id)
+            if job is None:
+                return self._err(404, "筛选任务已过期，请重新筛选后再试")
+            raw = [{"code": m.get("code"), "name": m.get("name"),
+                    "date": m.get("date")}
+                   for m in job.snapshot(0)["matches"]]
+        if not isinstance(raw, list) or not raw:
+            return self._err(400, "没有可收藏的结果")
         folders, items = _read_fav_data()
         folder = str(body.get("folder") or "").strip()
         if not folder:
@@ -1837,7 +1848,8 @@ class Handler(BaseHTTPRequestHandler):
             added += 1
         _write_fav_data(folders, items)
         return self._json({"ok": True, "folder": folder, "folders": folders,
-                           "added": added, "duplicate": dup})
+                           "added": added, "duplicate": dup,
+                           "total": len(raw)})
 
     def _fav_delete(self, body: dict):
         keys = body.get("keys") or []

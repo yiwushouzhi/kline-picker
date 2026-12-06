@@ -25,6 +25,7 @@
     meta: null,
     app: null,
     job: null,
+    lastJob: null,
     since: 0,
     matches: [],
     renderLimit: 120,
@@ -377,11 +378,13 @@
         body: JSON.stringify({ pattern: spec, start, end, pool, force: $("forceRefresh").checked }),
       });
       S.job = r.job;
+      S.lastJob = r.job;
       S.polling = setInterval(pollScreen, 800);
     } catch (e) {
       if (!(e instanceof AuthError)) {
         if (e.data && e.data.job) {
           S.job = e.data.job;
+          S.lastJob = e.data.job;
           S.polling = setInterval(pollScreen, 800);
           $("btnScan").textContent = "停止";
           $("btnScan").disabled = false;
@@ -550,7 +553,9 @@
   }
 
   async function favoriteAllResults() {
-    if (!S.matches.length) { toast("还没有筛选结果"); return; }
+    if (S.polling) { toast("筛选还没结束，请等结果出来再加收藏"); return; }
+    const job = S.job || S.lastJob || "";
+    if (!job && !S.matches.length) { toast("还没有筛选结果"); return; }
     let folder = linkedFolder(S.pattern);
     if (!folder) folder = await askFolder("全部加入收藏夹");
     if (!folder) return;
@@ -559,14 +564,14 @@
       const r = await api("/api/favorites/add_bulk", {
         method: "POST",
         body: JSON.stringify({
-          folder, pattern_name: pname, pattern: S.pattern,
+          folder, pattern_name: pname, pattern: S.pattern, job,
           items: S.matches.map((m) => ({
             code: m.code, name: m.name, date: m.date,
           })),
         }),
       });
-      toast(`已加入「${r.folder}」：新增 ${r.added} 条` +
-        (r.duplicate ? `，重复 ${r.duplicate} 条` : ""));
+      toast(`已处理 ${r.total ?? S.matches.length} 条结果 →「${r.folder}」：` +
+        `新增 ${r.added} 条` + (r.duplicate ? `，重复 ${r.duplicate} 条` : ""));
       await loadFavorites();
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message);
