@@ -188,13 +188,18 @@ def generate_pattern(api_key: str, description: str, confirmed: str = "",
 
 def fix_pattern(api_key: str, description: str, bad_content: str,
                 error: str, model: str = DEFAULT_MODEL,
-                timeout: float = 60.0, base_url: str = "") -> dict:
+                timeout: float = 60.0, base_url: str = "",
+                criteria: str = "") -> dict:
     """纠错：把出错的条件 JSON 和错误信息发回 AI，返回修正后的 DSL dict。"""
     user = (f"原始需求描述：{description or '（无）'}\n\n"
             f"下面这个条件 JSON 有错误，请修正它，保持原有选股语义不变：\n"
             f"{bad_content}\n\n"
-            f"错误信息：{error}\n\n"
-            f"只输出修正后的完整合法条件 JSON。")
+            f"错误信息：{error}\n\n")
+    criteria = (criteria or "").strip()
+    if criteria:
+        user += ("用户的个人选图标准/操作系统（附加约束，能用量化字段表达的请一并保留；"
+                 "无法表达的忽略）：\n" + criteria + "\n\n")
+    user += "只输出修正后的完整合法条件 JSON。"
     content = _chat(api_key, SYSTEM_PROMPT, user, model, timeout,
                     json_mode=True, base_url=base_url)
     try:

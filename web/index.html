@@ -112,11 +112,12 @@
 
       <div class="list-head">
         <span>筛选结果 <b id="resCount">0</b></span>
-        <button id="btnManageRes" class="link">管理</button>
+        <button id="btnManageRes" class="link">批量</button>
       </div>
       <div id="results" class="list"></div>
       <div id="resActions" class="batch hidden">
         <label class="check"><input type="checkbox" id="resAll">全选</label>
+        <button id="btnResInvert">反选</button>
         <button id="btnFavSel">收藏所选</button>
         <button id="btnDelSel" class="danger">移除所选</button>
       </div>
@@ -126,17 +127,25 @@
     <section id="viewFav" class="view hidden">
       <div class="list-head">
         <span>收藏夹</span>
-        <button id="btnManageFav" class="link">管理</button>
+        <button id="btnManageFav" class="link">批量</button>
+      </div>
+      <div class="seg" id="favViewMode">
+        <button data-mode="free" class="on">自选查看</button>
+        <button data-mode="seq">顺序查看</button>
       </div>
       <div id="folderChips" class="chips"></div>
       <div class="folder-actions">
+        <button id="btnFolderPlan">操作系统</button>
         <button id="btnNewFolder">新建夹</button>
         <button id="btnRenameFolder">重命名</button>
         <button id="btnDelFolder">删除夹</button>
       </div>
+      <div id="seqStatus" class="status muted"></div>
       <div id="favList" class="list"></div>
       <div id="favActions" class="batch hidden">
         <label class="check"><input type="checkbox" id="favAll">全选</label>
+        <button id="btnFavInvert">反选</button>
+        <button id="btnFavCopy">复制到</button>
         <button id="btnFavMove">移动到</button>
         <button id="btnFavDel" class="danger">删除所选</button>
       </div>
@@ -321,6 +330,9 @@
     <button data-act="prev">下一日</button>
     <button data-act="reset">重置</button>
     <button data-act="next">下一条</button>
+    <button id="chartLandscape" type="button">横屏</button>
+    <button id="chartPlan" type="button">操作</button>
+    <button id="chartDelete" type="button" class="danger-text">删除</button>
   </div>
   <div id="revealInfo" class="status muted"></div>
 </div>
@@ -334,6 +346,23 @@
     <div class="modal-actions">
       <button id="modalCancel" class="link">取消</button>
       <button id="modalOk" class="primary">确定</button>
+    </div>
+  </div>
+</div>
+
+<!-- 操作系统 / 个股操作 -->
+<div id="planModal" class="modal hidden">
+  <div class="modal-card plan-card">
+    <div class="modal-head">
+      <h3 id="planTitle">操作</h3>
+      <button id="planClose" class="link">关闭</button>
+    </div>
+    <div id="planFields" class="plan-fields"></div>
+    <div class="modal-actions plan-actions">
+      <button id="planSave" class="primary">保存</button>
+      <button id="planCopy">复制文本</button>
+      <button id="planShare">分享</button>
+      <button id="planJson">下载JSON</button>
     </div>
   </div>
 </div>

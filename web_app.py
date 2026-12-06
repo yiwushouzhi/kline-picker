@@ -40,10 +40,40 @@ SETTINGS_FILE = os.path.join(data.app_data_dir(), "web_settings.json")
 PASSWORD_FILE = os.path.join(data.app_data_dir(), "web_password.txt")
 FAVORITES_FILE = os.path.join(data.app_data_dir(), "favorites.json")
 PATTERNS_FILE = os.path.join(data.app_data_dir(), "patterns.json")
+PLANS_FILE = os.path.join(data.app_data_dir(), "plans.json")
 
 DEFAULT_FAV_FOLDER = "默认收藏夹"
 REVEAL_AFTER_BARS = 5        # 与电脑版 chart.REVEAL_AFTER_BARS 保持一致
 PRE_BARS = 220               # 手机端只下发命中日前后一段，控制传输体积
+KLINE_LOOKBACK_DAYS = 1100   # 手机端优先拉取命中日附近数据，加速首屏
+
+# 操作系统（按收藏夹）与个股操作（按收藏夹+个股）字段。
+FOLDER_PLAN_FIELDS = (
+    "selection_standard", "buy", "stop_loss", "take_profit",
+    "follow_response", "market_trend", "sector_trend",
+)
+STOCK_PLAN_FIELDS = (
+    "stock_trend", "buy", "stop_loss", "take_profit",
+    "follow_response", "market_trend", "sector_trend",
+)
+FOLDER_PLAN_LABELS = {
+    "selection_standard": "选图标准",
+    "buy": "买入位",
+    "stop_loss": "止损位",
+    "take_profit": "止盈位",
+    "follow_response": "跟随应对",
+    "market_trend": "大盘走势",
+    "sector_trend": "板块走势",
+}
+STOCK_PLAN_LABELS = {
+    "stock_trend": "个股走势",
+    "buy": "买入位",
+    "stop_loss": "止损位",
+    "take_profit": "止盈位",
+    "follow_response": "跟随应对",
+    "market_trend": "大盘走势",
+    "sector_trend": "板块走势",
+}
 MAX_MATCHES = 5000
 COOKIE_NAME = "kp_session"
 SESSION_DAYS = 7
@@ -91,6 +121,8 @@ _settings: dict | None = None
 _login_fails: dict = {}       # ip -> [失败次数, 解禁时间]
 _trade_cache: dict[str, tuple] = {}   # date -> (时间戳, 是否开市)
 _trade_lock = threading.Lock()
+_plans_lock = threading.Lock()
+_plans_cache: dict | None = None
 
 
 # ---------------------------------------------------------------- 本地存储
@@ -228,6 +260,120 @@ def _save_patterns_file(d: dict):
             json.dump(d, f, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _default_plans() -> dict:
+    return {"folder_plans": {}, "stock_plans": {}, "progress": {}}
+
+
+def _load_plans_file() -> dict:
+    global _plans_cache
+    with _plans_lock:
+        if _plans_cache is not None:
+            return _plans_cache
+    try:
+        with open(PLANS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    out = _default_plans()
+    for k in out:
+        if isinstance(d.get(k), dict):
+            out[k] = d[k]
+    with _plans_lock:
+        _plans_cache = out
+    return out
+
+
+def _save_plans_file(d: dict):
+    global _plans_cache
+    clean = _default_plans()
+    for k in clean:
+        if isinstance(d.get(k), dict):
+            clean[k] = d[k]
+    with _plans_lock:
+        _plans_cache = clean
+    try:
+        with open(PLANS_FILE, "w", encoding="utf-8") as f:
+            json.dump(clean, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _plan_fields(raw: dict, fields: tuple[str, ...]) -> dict:
+    return {k: str(raw.get(k) or "").strip() for k in fields}
+
+
+def _plan_key(folder: str, code: str) -> str:
+    return f"{folder or DEFAULT_FAV_FOLDER}::{code}"
+
+
+def _stock_plan_default(folder_plan: dict) -> dict:
+    fp = folder_plan or {}
+    return {
+        "stock_trend": str(fp.get("selection_standard") or ""),
+        "buy": str(fp.get("buy") or ""),
+        "stop_loss": str(fp.get("stop_loss") or ""),
+        "take_profit": str(fp.get("take_profit") or ""),
+        "follow_response": str(fp.get("follow_response") or ""),
+        "market_trend": str(fp.get("market_trend") or ""),
+        "sector_trend": str(fp.get("sector_trend") or ""),
+    }
+
+
+def _plan_text(title: str, plan: dict, labels: dict[str, str]) -> str:
+    lines = [title]
+    for k, label in labels.items():
+        v = str(plan.get(k) or "").strip()
+        lines.append(f"{label}：{v or '（未填写）'}")
+    return "\n".join(lines)
+
+
+def _folder_plan_text(folder: str) -> str:
+    if not folder:
+        return ""
+    plan = (_load_plans_file()["folder_plans"].get(folder) or {})
+    if not any(str(plan.get(k) or "").strip() for k in FOLDER_PLAN_FIELDS):
+        return ""
+    return _plan_text(f"收藏夹「{folder}」操作系统", plan, FOLDER_PLAN_LABELS)
+
+
+def _stock_plan_text(folder: str, code: str, name: str = "") -> str:
+    if not folder or not code:
+        return ""
+    plans = _load_plans_file()
+    stored = plans["stock_plans"].get(_plan_key(folder, code))
+    if isinstance(stored, dict) and any(
+            str(stored.get(k) or "").strip() for k in STOCK_PLAN_FIELDS):
+        plan = stored
+    else:
+        fp = plans["folder_plans"].get(folder) or {}
+        plan = _stock_plan_default(fp)
+    if not any(str(plan.get(k) or "").strip() for k in STOCK_PLAN_FIELDS):
+        return ""
+    title = f"个股操作（{name or code} {code}）"
+    return _plan_text(title, plan, STOCK_PLAN_LABELS)
+
+
+def _plan_context_for_samples(samples: list[dict]) -> str:
+    """统计时把样本涉及的操作系统/个股操作附给 AI。"""
+    seen_folders: set[str] = set()
+    parts: list[str] = []
+    for s in samples:
+        folder = str(s.get("folder") or "").strip()
+        if folder and folder not in seen_folders:
+            seen_folders.add(folder)
+            txt = _folder_plan_text(folder)
+            if txt:
+                parts.append(txt)
+        if folder:
+            txt = _stock_plan_text(folder, str(s.get("code") or ""),
+                                   str(s.get("name") or ""))
+            if txt:
+                parts.append(txt)
+    return "\n\n".join(parts)
 
 
 def _ai_conf() -> dict:
@@ -529,12 +675,13 @@ class StatsJob:
     """AI 统计后台任务：organize=整理要求，run=采集样本并生成结论。"""
 
     def __init__(self, mode: str, requirement: str, samples: list,
-                 organized: str = ""):
+                 organized: str = "", plan_context: str = ""):
         self.id = uuid.uuid4().hex
         self.mode = mode
         self.requirement = requirement
         self.samples = [s for s in samples if isinstance(s, dict)]
         self.organized = organized
+        self.plan_context = str(plan_context or "").strip()
         self.lock = threading.Lock()
         self.status = "准备中…"
         self.total = 0
@@ -581,8 +728,11 @@ class StatsJob:
                 if not self.requirement.strip():
                     raise RuntimeError("请先填写统计要求")
                 self._set(status="AI 正在整理统计要求…")
+                overview = self._overview()
+                if self.plan_context:
+                    overview += "\n\n相关操作系统/个股操作：\n" + self.plan_context
                 txt = ai.organize_stats_requirement(
-                    conf["key"], self.requirement, self._overview(),
+                    conf["key"], self.requirement, overview,
                     model=conf["model"], base_url=conf["base_url"],
                     timeout=60.0)
                 self._set(text=txt, status="整理完成", running=False)
@@ -614,6 +764,9 @@ class StatsJob:
             if truncated:
                 note = (f"样本共 {len(self.samples)} 只，为控制单次统计用量，"
                         f"已取前 {STATS_MAX_SAMPLES} 只参与统计。")
+            if self.plan_context:
+                note = (note + "\n\n" if note else "") + (
+                    "相关操作系统/个股操作：\n" + self.plan_context)
             data_json = json.dumps(rows, ensure_ascii=False,
                                    separators=(",", ":"))
             req = self.organized.strip() or self.requirement.strip()
@@ -743,11 +896,30 @@ def _overlay_payload(spec: dict, dates: list[str]) -> dict | None:
     return {"code": code, "name": name, "kind": kind, "bars": bars}
 
 
+def _fetch_kline_for_view(code: str, date: str) -> pd.DataFrame:
+    """优先拉取命中日附近一段日K，未命中时再回退到全量历史。"""
+    end = datetime.now().strftime("%Y%m%d")
+    try:
+        ref = datetime.strptime(date, "%Y-%m-%d")
+    except ValueError:
+        ref = datetime.now()
+    beg = (ref - timedelta(days=KLINE_LOOKBACK_DAYS)).strftime("%Y%m%d")
+    df = data.fetch_kline(code, beg, end)
+    if df is None or df.empty:
+        df = data.fetch_kline(code, "19900101", end)
+    else:
+        dates = [str(x)[:10] for x in df["date"]]
+        if date not in dates and not any(d <= date for d in dates):
+            full = data.fetch_kline(code, "19900101", end)
+            if full is not None and not full.empty:
+                df = full
+    return data.ensure_today_bar(df, code, end)
+
+
 def _kline_payload(code: str, name: str, date: str,
                    mas: list[int] | None = None,
                    overlay: dict | None = None) -> dict:
-    df = data.fetch_kline(code, "19900101", datetime.now().strftime("%Y%m%d"))
-    df = data.ensure_today_bar(df, code, datetime.now().strftime("%Y%m%d"))
+    df = _fetch_kline_for_view(code, date)
     if df is None or df.empty:
         raise RuntimeError("没有取到K线数据")
     mas = mas or [5, 10, 20, 30]
@@ -1064,6 +1236,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/patterns":
             return self._json({"patterns": _load_patterns_file(),
                                "folders": _read_fav_data()[0]})
+        if path == "/api/plans":
+            return self._plans_get(q)
         if path == "/api/settings":
             return self._json({"ai": _ai_conf(),
                                "appearance": _appearance(),
@@ -1124,6 +1298,7 @@ class Handler(BaseHTTPRequestHandler):
                 "export_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
                 "favorites": {"folders": folders, "items": items},
                 "patterns": _load_patterns_file(),
+                "plans": _load_plans_file(),
             }
             body = json.dumps(payload, ensure_ascii=False,
                               indent=2).encode("utf-8")
@@ -1191,6 +1366,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._fav_folder_delete(body)
         if path == "/api/favorites/move":
             return self._fav_move(body)
+        if path == "/api/plans/folder":
+            return self._plan_folder_save(body)
+        if path == "/api/plans/stock":
+            return self._plan_stock_save(body)
+        if path == "/api/plans/progress":
+            return self._plan_progress_save(body)
         if path == "/api/patterns/save":
             return self._pattern_save(body)
         if path == "/api/patterns/delete":
@@ -1320,6 +1501,14 @@ class Handler(BaseHTTPRequestHandler):
             return None
         return conf
 
+    def _ai_plan_criteria(self, body: dict) -> str:
+        criteria = str(body.get("criteria") or "").strip()
+        folder = str(body.get("folder") or "").strip()
+        plan = _folder_plan_text(folder)
+        if plan:
+            criteria = (criteria + "\n\n" if criteria else "") + plan
+        return criteria
+
     def _ai_interpret(self, body: dict):
         conf = self._ai_ready()
         if conf is None:
@@ -1327,6 +1516,9 @@ class Handler(BaseHTTPRequestHandler):
         desc = str(body.get("description") or "").strip()
         if not desc:
             return self._err(400, "请先输入形态描述")
+        plan = _folder_plan_text(str(body.get("folder") or "").strip())
+        if plan:
+            desc += "\n\n参考操作系统：\n" + plan
         try:
             text = ai.interpret_description(
                 conf["key"], desc, model=conf["model"],
@@ -1341,7 +1533,7 @@ class Handler(BaseHTTPRequestHandler):
             return
         desc = str(body.get("description") or "").strip()
         confirmed = str(body.get("confirmed") or "").strip()
-        criteria = str(body.get("criteria") or "").strip()
+        criteria = self._ai_plan_criteria(body)
         if not desc and not confirmed:
             return self._err(400, "请先输入形态描述或整理条件")
         warning = ""
@@ -1360,7 +1552,7 @@ class Handler(BaseHTTPRequestHandler):
                     conf["key"], desc or confirmed,
                     json.dumps(spec, ensure_ascii=False), str(e),
                     model=conf["model"], base_url=conf["base_url"],
-                    timeout=90.0)
+                    timeout=90.0, criteria=criteria)
                 CompiledPattern(spec)
                 auto_fixed = True
             except Exception as e2:  # noqa: BLE001
@@ -1381,7 +1573,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             spec = ai.fix_pattern(
                 conf["key"], str(body.get("description") or ""), bad, error,
-                model=conf["model"], base_url=conf["base_url"], timeout=90.0)
+                model=conf["model"], base_url=conf["base_url"], timeout=90.0,
+                criteria=self._ai_plan_criteria(body))
         except Exception as e:  # noqa: BLE001
             return self._err(502, f"AI 纠错失败：{e}")
         return self._json({"pattern": spec})
@@ -1399,7 +1592,8 @@ class Handler(BaseHTTPRequestHandler):
             if code and date:
                 clean.append({"code": code,
                               "name": str(s.get("name") or "").strip(),
-                              "date": date})
+                              "date": date,
+                              "folder": str(s.get("folder") or "").strip()})
         if not clean:
             return self._err(400, "样本为空")
         req = str(body.get("requirement") or "").strip()
@@ -1408,8 +1602,73 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(400, "请先填写统计要求")
         if mode == "run" and not req and not organized:
             return self._err(400, "请先填写统计要求或先让 AI 整理")
-        job = _register_stats_job(StatsJob(mode, req, clean, organized))
+        plan_context = _plan_context_for_samples(clean)
+        job = _register_stats_job(StatsJob(mode, req, clean, organized,
+                                           plan_context=plan_context))
         return self._json({"job": job.id})
+
+    # ---- 操作系统 / 个股操作 ----
+    def _plans_get(self, q: dict):
+        folder = (q.get("folder") or [""])[0].strip() or DEFAULT_FAV_FOLDER
+        code = (q.get("code") or [""])[0].strip()
+        plans = _load_plans_file()
+        folder_plan = _plan_fields(plans["folder_plans"].get(folder) or {},
+                                   FOLDER_PLAN_FIELDS)
+        stock_plan = None
+        if code:
+            stored = plans["stock_plans"].get(_plan_key(folder, code))
+            stock_plan = (_plan_fields(stored, STOCK_PLAN_FIELDS)
+                          if isinstance(stored, dict)
+                          else _stock_plan_default(folder_plan))
+        progress = plans["progress"].get(folder) or {}
+        return self._json({
+            "folder": folder,
+            "code": code,
+            "folder_plan": folder_plan,
+            "stock_plan": stock_plan,
+            "progress": progress if isinstance(progress, dict) else {},
+            "folder_labels": FOLDER_PLAN_LABELS,
+            "stock_labels": STOCK_PLAN_LABELS,
+        })
+
+    def _plan_folder_save(self, body: dict):
+        folder = str(body.get("folder") or "").strip() or DEFAULT_FAV_FOLDER
+        plans = _load_plans_file()
+        plans["folder_plans"][folder] = _plan_fields(body, FOLDER_PLAN_FIELDS)
+        plans["folder_plans"][folder]["updated"] = datetime.now().strftime(
+            "%Y-%m-%d %H:%M:%S")
+        _save_plans_file(plans)
+        return self._json({"ok": True, "folder": folder,
+                           "folder_plan": plans["folder_plans"][folder]})
+
+    def _plan_stock_save(self, body: dict):
+        folder = str(body.get("folder") or "").strip() or DEFAULT_FAV_FOLDER
+        code = str(body.get("code") or "").strip()
+        if not code:
+            return self._err(400, "缺少股票代码")
+        plans = _load_plans_file()
+        key = _plan_key(folder, code)
+        plan = _plan_fields(body, STOCK_PLAN_FIELDS)
+        plan["updated"] = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+        plans["stock_plans"][key] = plan
+        _save_plans_file(plans)
+        return self._json({"ok": True, "key": key, "stock_plan": plan})
+
+    def _plan_progress_save(self, body: dict):
+        folder = str(body.get("folder") or "").strip() or DEFAULT_FAV_FOLDER
+        plans = _load_plans_file()
+        try:
+            index = int(body.get("index"))
+        except (TypeError, ValueError):
+            index = 0
+        plans["progress"][folder] = {
+            "index": max(0, index),
+            "code": str(body.get("code") or "").strip(),
+            "date": str(body.get("date") or "").strip(),
+            "updated": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        }
+        _save_plans_file(plans)
+        return self._json({"ok": True, "progress": plans["progress"][folder]})
 
     # ---- 收藏夹 ----
     def _fav_add(self, body: dict):
@@ -1558,7 +1817,7 @@ class Handler(BaseHTTPRequestHandler):
                                                   dict) else body
         if not isinstance(payload, dict):
             return self._err(400, "文件格式不正确")
-        imported = {"favorites": 0, "patterns": 0}
+        imported = {"favorites": 0, "patterns": 0, "plans": 0}
         fav = payload.get("favorites")
         if isinstance(fav, dict):
             folders = [str(x) for x in (fav.get("folders") or [])]
@@ -1573,8 +1832,21 @@ class Handler(BaseHTTPRequestHandler):
                       if isinstance(v, dict)})
             _save_patterns_file(d)
             imported["patterns"] = len(pats)
+        incoming_plans = payload.get("plans")
+        if isinstance(incoming_plans, dict):
+            plans = _load_plans_file()
+            cnt = 0
+            for key in ("folder_plans", "stock_plans", "progress"):
+                val = incoming_plans.get(key)
+                if isinstance(val, dict):
+                    for k, v in val.items():
+                        if isinstance(v, dict):
+                            plans[key][str(k)] = v
+                            cnt += 1
+            _save_plans_file(plans)
+            imported["plans"] = cnt
         if not any(imported.values()):
-            return self._err(400, "文件中没有可导入的收藏或条件")
+            return self._err(400, "文件中没有可导入的收藏、条件或操作")
         return self._json({"ok": True, "imported": imported,
                            "folders": _read_fav_data()[0]})
 
