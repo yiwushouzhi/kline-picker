@@ -47,7 +47,7 @@ PLANS_FILE = os.path.join(data.app_data_dir(), "plans.json")
 DEFAULT_FAV_FOLDER = "默认收藏夹"
 REVEAL_AFTER_BARS = 5        # 与电脑版 chart.REVEAL_AFTER_BARS 保持一致
 PRE_BARS = 220               # 手机端只下发命中日前后一段，控制传输体积
-KLINE_LOOKBACK_DAYS = 1100   # 手机端优先拉取命中日附近数据，加速首屏
+KLINE_LOOKBACK_DAYS = 420    # 图表只需命中日前 220 根K线，取 420 天足够，减少取数量
 
 # 操作系统（按收藏夹）与个股操作（按收藏夹+个股）字段。
 FOLDER_PLAN_FIELDS = (
@@ -958,12 +958,15 @@ def _overlay_payload(spec: dict, dates: list[str]) -> dict | None:
 
 def _fetch_kline_for_view(code: str, date: str) -> pd.DataFrame:
     """优先拉取命中日附近一段日K，未命中时再回退到全量历史。"""
-    end = datetime.now().strftime("%Y%m%d")
+    now = datetime.now()
     try:
         ref = datetime.strptime(date, "%Y-%m-%d")
     except ValueError:
-        ref = datetime.now()
+        ref = now
     beg = (ref - timedelta(days=KLINE_LOOKBACK_DAYS)).strftime("%Y%m%d")
+    # 看历史命中日时只取到命中日后 90 天，避免每次都把 10 年数据拉一遍
+    end_dt = now if (now - ref).days <= 130 else ref + timedelta(days=90)
+    end = end_dt.strftime("%Y%m%d")
     df = data.fetch_kline(code, beg, end)
     if df is None or df.empty:
         df = data.fetch_kline(code, "19900101", end)
@@ -973,16 +976,29 @@ def _fetch_kline_for_view(code: str, date: str) -> pd.DataFrame:
             full = data.fetch_kline(code, "19900101", end)
             if full is not None and not full.empty:
                 df = full
+    if df is None or df.empty:
+        # 命中日早于上市日：退回该股全部历史，至少能看图
+        df = data.fetch_kline(code, "19900101", now.strftime("%Y%m%d"))
     return data.ensure_today_bar(df, code, end)
+
+
+_PAYLOAD_CACHE: dict = {}
+_PAYLOAD_LOCK = threading.Lock()
 
 
 def _kline_payload(code: str, name: str, date: str,
                    mas: list[int] | None = None,
                    overlay: dict | None = None) -> dict:
+    mas = mas or [5, 10, 20, 30]
+    key = (code, name, date, tuple(mas), (overlay or {}).get("secid", ""))
+    now_ts = time.time()
+    with _PAYLOAD_LOCK:
+        hit = _PAYLOAD_CACHE.get(key)
+        if hit and hit[0] > now_ts:
+            return hit[1]
     df = _fetch_kline_for_view(code, date)
     if df is None or df.empty:
         raise RuntimeError("没有取到K线数据")
-    mas = mas or [5, 10, 20, 30]
     df = data.add_ma(df, windows=tuple(mas))
     dates = [str(x)[:10] for x in df["date"]]
     if date in dates:
@@ -1021,6 +1037,11 @@ def _kline_payload(code: str, name: str, date: str,
         ov = _overlay_payload(overlay, dates)
         if ov:
             out["overlay"] = ov
+    ttl = 120 if date >= datetime.now().strftime("%Y-%m-%d") else 1800
+    with _PAYLOAD_LOCK:
+        if len(_PAYLOAD_CACHE) > 80:
+            _PAYLOAD_CACHE.clear()
+        _PAYLOAD_CACHE[key] = (now_ts + ttl, out)
     return out
 
 

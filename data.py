@@ -714,13 +714,13 @@ def _fetch_today_bar_em(code: str) -> dict | None:
 
 def _fetch_today_bar_sina(code: str) -> dict | None:
     """新浪实时快照（东财不可用时）。"""
-    if not _source_available("sina"):
+    if not _source_available("sina_quote"):
         return None
     try:
         resp = _session().get(
             f"https://hq.sinajs.cn/list={_sina_symbol(code)}",
             headers={"Referer": "https://finance.sina.com.cn/"},
-            timeout=(4, 8))
+            timeout=(2, 3))
         resp.raise_for_status()
         text = resp.content.decode("gbk", "ignore")
         body = text.split('="', 1)[1].split('"', 1)[0]
@@ -730,7 +730,7 @@ def _fetch_today_bar_sina(code: str) -> dict | None:
         price, prev = _num(f[3]), _num(f[2])
         if not price or not prev:
             return None
-        _source_result("sina", True)
+        _source_result("sina_quote", True)
         return {"open": _num(f[1]) or price,
                 "high": _num(f[4]) or price,
                 "low": _num(f[5]) or price,
@@ -738,12 +738,17 @@ def _fetch_today_bar_sina(code: str) -> dict | None:
                 "volume": (_num(f[8]) or 0.0) / 100,
                 "amount": _num(f[9]), "turnover": None}
     except Exception:  # noqa: BLE001
-        _source_result("sina", False)
+        _source_result("sina_quote", False)
         return None
 
 
 def _today_str() -> str:
     return datetime.now().strftime("%Y-%m-%d")
+
+
+# 实时快照补日线失败后，短时间内不再重试，避免每看一只股票都白等几秒
+_TODAY_BAR_BLOCK = {"until": 0.0}
+_TODAY_BAR_LOCK = threading.Lock()
 
 
 def ensure_today_bar(df: pd.DataFrame, code: str, end: str = "") -> pd.DataFrame:
@@ -758,9 +763,18 @@ def ensure_today_bar(df: pd.DataFrame, code: str, end: str = "") -> pd.DataFrame
     today = _today_str()
     if str(df["date"].iloc[-1])[:10] >= today:
         return df
+    if datetime.now().weekday() >= 5:
+        return df  # 周末不会产生新K线
+    with _TODAY_BAR_LOCK:
+        if time.time() < _TODAY_BAR_BLOCK.get("until", 0.0):
+            return df
     bar = _fetch_today_bar_em(code) or _fetch_today_bar_sina(code)
     if not bar:
+        with _TODAY_BAR_LOCK:
+            _TODAY_BAR_BLOCK["until"] = time.time() + 60
         return df
+    with _TODAY_BAR_LOCK:
+        _TODAY_BAR_BLOCK["until"] = 0.0
     prev = bar["prev"]
     last_close = float(df["close"].iloc[-1])
     # 日K是前复权价，实时价不复权：按最后一根收盘价缩放，保持曲线连续
