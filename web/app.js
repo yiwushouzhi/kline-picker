@@ -62,6 +62,7 @@
     klineCache: new Map(),
   };
   const KLINE_CACHE_MAX = 30;
+  const MAX_RENDER_ROWS = 600;   // 列表单次最多渲染行数，防止结果/收藏过多时重建 DOM 卡顿
 
   class AuthError extends Error {}
 
@@ -433,7 +434,9 @@
       if (r.matches && r.matches.length) {
         S.matches.push(...r.matches);
         S.since += r.matches.length;
-        renderResults();
+        // 图表打开时结果列表被遮罩盖住，只更新计数；否则每 800ms 重建大量 DOM 会让界面卡顿
+        if ($("chartSheet").classList.contains("hidden")) renderResults();
+        else $("resCount").textContent = S.matches.length;
       }
       S.scan = r;
       const pct = r.total ? Math.min(100, Math.round(r.done / r.total * 100)) : 0;
@@ -465,7 +468,7 @@
     $("resCount").textContent = S.matches.length;
     $("resActions").classList.toggle("hidden", !S.manageRes);
     const total = S.matches.length;
-    const limit = Math.min(total, S.renderLimit || 120);
+    const limit = Math.min(total, S.renderLimit || 120, MAX_RENDER_ROWS);
     if (!S.matches.length) {
       const d = document.createElement("div");
       d.className = "empty";
@@ -533,7 +536,7 @@
       more.className = "more-row";
       more.textContent = `显示更多（已显示 ${limit} / ${total} 条）`;
       more.addEventListener("click", () => {
-        S.renderLimit = Math.min(total, limit + 200);
+        S.renderLimit = Math.min(total, limit + 200, MAX_RENDER_ROWS);
         renderResults();
       });
       box.appendChild(more);
@@ -829,7 +832,7 @@
       return;
     }
     const total = list.length;
-    const limit = Math.min(total, S.favRenderLimit || 120);
+    const limit = Math.min(total, S.favRenderLimit || 120, MAX_RENDER_ROWS);
     const frag = document.createDocumentFragment();
     for (let pos = 0; pos < limit; pos++) {
       const { it, i } = list[pos];
@@ -895,7 +898,7 @@
       more.className = "more-row";
       more.textContent = `显示更多（已显示 ${limit} / ${total} 条）`;
       more.addEventListener("click", () => {
-        S.favRenderLimit = Math.min(total, limit + 200);
+        S.favRenderLimit = Math.min(total, limit + 200, MAX_RENDER_ROWS);
         renderFavList();
       });
       box.appendChild(more);
@@ -1186,21 +1189,6 @@
     return pos;
   }
 
-  // 保证目标位置已翻到页内：上一条/下一条越过当前分页时自动加载下一页
-  function ensureRendered(source, pos) {
-    if (pos == null || pos < 0) return false;
-    if (source === "fav") {
-      if (pos + 1 > (S.favRenderLimit || 120)) {
-        S.favRenderLimit = pos + 120;
-        return true;
-      }
-    } else if (pos + 1 > (S.renderLimit || 120)) {
-      S.renderLimit = pos + 120;
-      return true;
-    }
-    return false;
-  }
-
   function openChartEntry(entry) {
     const item = Object.assign({}, entry.item || {}, {
       source: entry.source || (entry.item && entry.item.source) || "results",
@@ -1208,13 +1196,14 @@
       listIndex: entry.originalIndex != null ? entry.originalIndex : entry.listIndex,
       seqPos: entry.pos,
     });
-    const grew = ensureRendered(item.source, item.seqPos);
     openChart(item);
     if (item.source === "fav" && S.favView === "seq" && item.folder) {
       saveViewProgress(item.folder, item.listIndex, item).catch(() => {});
     }
+    // 列表在图表打开时被遮罩盖住，只为更新当前项高亮做一次轻量重渲染即可。
+    // 注意：不要再为了“跟到当前项”扩大渲染上限，否则浏览越多每次重渲染的行数越多，
+    // 会越来越卡。上一条/下一条走的是完整数据（currentSourceEntries），本来就跨页。
     renderFavList();
-    if (grew && item.source !== "fav") renderResults();
     setTimeout(() => prefetchUpcomingCharts(10), 250);
   }
 
@@ -1392,6 +1381,7 @@
     $("chartSheet").classList.add("hidden");
     S.current = null;
     renderFavList();
+    renderResults();
   }
 
   function syncChartModeButtons() {
