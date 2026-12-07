@@ -628,6 +628,38 @@ body.theme-light .danger-text, body.theme-eye .danger-text { color: #b4232b; }
   background: var(--accent);
   border-radius: 4px;
 }
+.uid {
+  margin-left: 5px;
+  font-size: 11px;
+  color: var(--muted);
+  letter-spacing: .3px;
+}
+.rating-hint {
+  flex: none;
+  padding: 2px 12px 0;
+  font-size: 11.5px;
+  color: var(--muted);
+}
+.grade-reqs { display: flex; flex-direction: column; gap: 6px; margin: 8px 0; }
+.grade-req { display: flex; align-items: center; gap: 8px; }
+.grade-req label {
+  flex: none;
+  width: 16px;
+  font-size: 12px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.grade-req input {
+  flex: 1;
+  min-width: 0;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  padding: 7px 9px;
+  font-size: 13px;
+  color: var(--text);
+  outline: none;
+}
 
 .legend { flex-wrap: wrap; gap: 10px; }
 .legend span { display: inline-flex; align-items: center; }
@@ -793,6 +825,7 @@ body.chart-landscape #chartSheet .chart-actions button {
 }
 body.chart-landscape #chartSheet .chart-actions button.danger-text { color: #b4232b; }
 body.chart-landscape #chartSheet .rating-bar { padding: 2px 12px 4px; }
+body.chart-landscape #chartSheet #ratingHint { display: none; }
 body.chart-landscape #chartSheet .rating-bar .label { color: #6b7280; }
 body.chart-landscape #chartSheet .rating-bar button {
   padding: 4px 0;

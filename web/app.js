@@ -56,6 +56,7 @@
     favView: "free",
     favRenderLimit: 120,
     ratings: {},
+    grades: {},
     ratingFilter: "",
     plans: {
       folder_labels: {}, stock_labels: {},
@@ -149,6 +150,7 @@
     S.app = normalizeApp(meta.appearance);
     S.criteria = meta.criteria || { tags: {}, current: "" };
     S.ratings = meta.ratings || {};
+    S.grades = meta.grades || {};
     applyAppearance();
     fillPresets(meta.presets || {});
     S.fav.folders = meta.folders || [];
@@ -160,6 +162,7 @@
     $("dateEnd").value = meta.today;
     setDateMode(S.dateMode);
     renderFolderChips();
+    fillGradePatterns();
     updateDateNote();
   }
 
@@ -783,6 +786,7 @@
     if (S.folder && !S.fav.folders.includes(S.folder)) S.folder = "";
     fillCondFolders();
     renderFolderChips();
+    fillGradePatterns();
     renderFavList();
   }
 
@@ -840,7 +844,7 @@
     return S.fav.items
       .map((it, i) => ({ it, i }))
       .filter(({ it }) => (!S.folder || it.folder === S.folder) &&
-        (!S.ratingFilter || (S.ratings[it.code] || "") === S.ratingFilter));
+        (!S.ratingFilter || (S.ratings[it.uid] || "") === S.ratingFilter));
   }
 
   function renderFavList() {
@@ -888,12 +892,18 @@
       code.textContent = it.code;
       main.appendChild(b);
       main.appendChild(code);
+      if (it.uid) {
+        const uid = document.createElement("span");
+        uid.className = "uid";
+        uid.textContent = it.uid;
+        main.appendChild(uid);
+      }
 
       const tag = document.createElement("span");
       tag.className = "tag";
       tag.textContent = it.pattern_name || "";
       if (it.pattern_name) main.appendChild(tag);
-      const grade = S.ratings[it.code];
+      const grade = S.ratings[it.uid];
       if (grade) {
         const g = document.createElement("span");
         g.className = "grade";
@@ -916,6 +926,7 @@
             item: {
               code: it.code, name: it.name, date: it.date,
               pattern_name: it.pattern_name, pattern: it.pattern || null,
+              uid: it.uid || "",
             },
             source: "fav",
             folder: it.folder || S.folder || "",
@@ -1389,34 +1400,51 @@
   function renderRatingBar() {
     const box = $("ratingBar");
     if (!box) return;
+    const hint = $("ratingHint");
     const item = S.current;
-    if (!item) { box.innerHTML = ""; return; }
-    const cur = S.ratings[item.code] || "";
     box.innerHTML = "";
+    if (hint) {
+      hint.textContent = "";
+      hint.classList.add("hidden");
+    }
+    if (!item) return;
+    if (!item.uid) {
+      const label = document.createElement("span");
+      label.className = "label";
+      label.textContent = "收藏后可评级";
+      box.appendChild(label);
+      return;
+    }
+    const scheme = S.grades[item.pattern_name || ""] || null;
+    const cur = S.ratings[item.uid] || "";
     const label = document.createElement("span");
     label.className = "label";
-    label.textContent = "评级";
+    label.textContent = (scheme && scheme.name) || "评级";
     box.appendChild(label);
     GRADES.forEach((g) => {
       const b = document.createElement("button");
       b.type = "button";
       b.className = "rate" + (cur === g ? " on" : "");
       b.textContent = g;
-      b.addEventListener("click", () => setRating(item.code, cur === g ? "" : g));
+      b.addEventListener("click", () => setRating(item.uid, cur === g ? "" : g));
       box.appendChild(b);
     });
+    if (hint && cur && scheme && scheme.reqs && scheme.reqs[cur]) {
+      hint.textContent = `${cur}：${scheme.reqs[cur]}`;
+      hint.classList.remove("hidden");
+    }
   }
 
-  async function setRating(code, grade) {
+  async function setRating(uid, grade) {
     try {
       const r = await api("/api/ratings", {
         method: "POST",
-        body: JSON.stringify({ code, grade }),
+        body: JSON.stringify({ uid, grade }),
       });
       if (r.ratings) S.ratings = r.ratings;
       renderRatingBar();
       renderFavList();
-      toast(grade ? `${code} 已评级 ${grade}` : `${code} 已清除评级`);
+      toast(grade ? `已评级 ${grade}` : "已清除评级");
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message);
     }
@@ -2053,6 +2081,87 @@
     $("aiModel").value = pre[1];
   }
 
+  // ---------------- 等级管理 ----------------
+  function gradePatternOptions() {
+    const set = new Set();
+    Object.keys(S.grades || {}).forEach((k) => set.add(k));
+    Object.keys((S.meta && S.meta.presets) || {}).forEach((k) => set.add(k));
+    (S.fav.items || []).forEach((it) => {
+      if (it.pattern_name) set.add(it.pattern_name);
+    });
+    set.add("自定义条件");
+    return [...set];
+  }
+
+  function buildGradeReqs() {
+    const box = $("gradeReqs");
+    if (!box || box.childElementCount) return;
+    GRADES.forEach((g) => {
+      const row = document.createElement("div");
+      row.className = "grade-req";
+      const label = document.createElement("label");
+      label.textContent = g;
+      const input = document.createElement("input");
+      input.dataset.g = g;
+      input.placeholder = `${g} 级的评级依据`;
+      row.appendChild(label);
+      row.appendChild(input);
+      box.appendChild(row);
+    });
+  }
+
+  function fillGradeForm(pat) {
+    buildGradeReqs();
+    const scheme = (pat && S.grades[pat]) || null;
+    $("gradeName").value = scheme ? (scheme.name || "")
+      : (pat ? pat + "等级" : "");
+    document.querySelectorAll("#gradeReqs input").forEach((inp) => {
+      inp.value = (scheme && scheme.reqs && scheme.reqs[inp.dataset.g]) || "";
+    });
+  }
+
+  function fillGradePatterns() {
+    const sel = $("gradePattern");
+    if (!sel) return;
+    const cur = sel.value;
+    const list = gradePatternOptions();
+    sel.innerHTML = "";
+    list.forEach((p) => {
+      const op = document.createElement("option");
+      op.value = p;
+      op.textContent = p;
+      sel.appendChild(op);
+    });
+    if (cur && list.includes(cur)) sel.value = cur;
+    fillGradeForm(sel.value);
+  }
+
+  async function saveGrade(remove) {
+    const pat = $("gradePattern").value;
+    if (!pat) return;
+    const reqs = {};
+    document.querySelectorAll("#gradeReqs input").forEach((inp) => {
+      reqs[inp.dataset.g] = inp.value.trim();
+    });
+    try {
+      const r = await api("/api/grades", {
+        method: "POST",
+        body: JSON.stringify({
+          pattern_name: pat,
+          name: $("gradeName").value.trim(),
+          reqs,
+          delete: !!remove,
+        }),
+      });
+      S.grades = r.grades || {};
+      fillGradeForm(pat);
+      renderRatingBar();
+      toast(remove ? "已删除该条件的等级标准" : "等级标准已保存");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
   function fillCriteria() {
     const sel = $("critSel");
     sel.innerHTML = "";
@@ -2339,6 +2448,11 @@
 
     $("aiProvider").addEventListener("change", onAiProvider);
     $("btnSaveAi").addEventListener("click", saveAi);
+    $("gradePattern")?.addEventListener("change", () => {
+      fillGradeForm($("gradePattern").value);
+    });
+    $("btnGradeSave")?.addEventListener("click", () => saveGrade(false));
+    $("btnGradeDel")?.addEventListener("click", () => saveGrade(true));
     $("critSel").addEventListener("change", onCritSelected);
     $("btnSaveCrit").addEventListener("click", saveCriteriaCurrent);
     $("btnCritAdd").addEventListener("click", addCriteriaTag);

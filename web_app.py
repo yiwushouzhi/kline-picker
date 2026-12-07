@@ -43,6 +43,7 @@ PASSWORD_FILE = os.path.join(data.app_data_dir(), "web_password.txt")
 FAVORITES_FILE = os.path.join(data.app_data_dir(), "favorites.json")
 PATTERNS_FILE = os.path.join(data.app_data_dir(), "patterns.json")
 RATINGS_FILE = os.path.join(data.app_data_dir(), "ratings.json")
+GRADES_FILE = os.path.join(data.app_data_dir(), "grades.json")
 PLANS_FILE = os.path.join(data.app_data_dir(), "plans.json")
 
 DEFAULT_FAV_FOLDER = "默认收藏夹"
@@ -129,6 +130,7 @@ _login_fails: dict = {}       # ip -> [失败次数, 解禁时间]
 _trade_cache: dict[str, tuple] = {}   # date -> (时间戳, 是否开市)
 _trade_lock = threading.Lock()
 _plans_lock = threading.Lock()
+_fav_lock = threading.RLock()
 _plans_cache: dict | None = None
 
 
@@ -219,37 +221,63 @@ def _token_ok(tok: str) -> bool:
         return False
 
 
+def _ensure_uids(items: list) -> bool:
+    """给每条收藏分配全局唯一标识码（旧数据迁移）。"""
+    mx = 0
+    for it in items:
+        u = str(it.get("uid") or "").strip()
+        if u.startswith("K") and u[1:].isdigit():
+            mx = max(mx, int(u[1:]))
+    seen = set()
+    changed = False
+    for it in items:
+        u = str(it.get("uid") or "").strip()
+        if not u or u in seen:
+            mx += 1
+            u = f"K{mx:06d}"
+            it["uid"] = u
+            changed = True
+        seen.add(u)
+    return changed
+
+
 def _read_fav_data():
-    """返回 (folders, items)，兼容电脑版的旧格式。"""
-    try:
-        with open(FAVORITES_FILE, encoding="utf-8") as f:
-            d = json.load(f)
-    except Exception:  # noqa: BLE001
-        d = None
-    if isinstance(d, list):
-        items = [dict(x, folder=DEFAULT_FAV_FOLDER) for x in d
-                 if isinstance(x, dict)]
-        return [DEFAULT_FAV_FOLDER], items
-    if isinstance(d, dict):
-        folders = [str(x) for x in (d.get("folders") or [])]
-        items = [x for x in (d.get("items") or []) if isinstance(x, dict)]
-        for it in items:
-            it.setdefault("folder", DEFAULT_FAV_FOLDER)
-            if it["folder"] not in folders:
-                folders.append(it["folder"])
-        if not folders:
+    """返回 (folders, items)，兼容电脑版的旧格式；顺带补齐标识码。"""
+    with _fav_lock:
+        try:
+            with open(FAVORITES_FILE, encoding="utf-8") as f:
+                d = json.load(f)
+        except Exception:  # noqa: BLE001
+            d = None
+        if isinstance(d, list):
             folders = [DEFAULT_FAV_FOLDER]
+            items = [dict(x, folder=DEFAULT_FAV_FOLDER) for x in d
+                     if isinstance(x, dict)]
+        elif isinstance(d, dict):
+            folders = [str(x) for x in (d.get("folders") or [])]
+            items = [x for x in (d.get("items") or []) if isinstance(x, dict)]
+            for it in items:
+                it.setdefault("folder", DEFAULT_FAV_FOLDER)
+                if it["folder"] not in folders:
+                    folders.append(it["folder"])
+            if not folders:
+                folders = [DEFAULT_FAV_FOLDER]
+        else:
+            folders, items = [DEFAULT_FAV_FOLDER], []
+        if _ensure_uids(items):
+            _write_fav_data(folders, items)
         return folders, items
-    return [DEFAULT_FAV_FOLDER], []
 
 
 def _write_fav_data(folders: list, items: list):
-    try:
-        with open(FAVORITES_FILE, "w", encoding="utf-8") as f:
-            json.dump({"folders": folders, "items": items}, f,
-                      ensure_ascii=False, indent=2)
-    except Exception:  # noqa: BLE001
-        pass
+    with _fav_lock:
+        _ensure_uids(items)
+        try:
+            with open(FAVORITES_FILE, "w", encoding="utf-8") as f:
+                json.dump({"folders": folders, "items": items}, f,
+                          ensure_ascii=False, indent=2)
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def _load_patterns_file() -> dict:
@@ -270,7 +298,7 @@ def _save_patterns_file(d: dict):
 
 
 def _read_ratings() -> dict:
-    """个股评级：{代码: A-F}。"""
+    """评级绑定：{收藏标识码: A-F}。"""
     try:
         with open(RATINGS_FILE, encoding="utf-8") as f:
             d = json.load(f)
@@ -286,6 +314,42 @@ def _write_ratings(d: dict):
     try:
         with open(RATINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _default_grades() -> dict:
+    return {}
+
+
+def _read_grades() -> dict:
+    """等级标准：{选股条件名: {name, reqs:{A-F}}}。"""
+    try:
+        with open(GRADES_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    schemes = d.get("schemes")
+    if not isinstance(schemes, dict):
+        return {}
+    out = {}
+    for pat, item in schemes.items():
+        if not isinstance(item, dict):
+            continue
+        reqs = item.get("reqs") if isinstance(item.get("reqs"), dict) else {}
+        out[str(pat)] = {
+            "name": str(item.get("name") or "").strip(),
+            "reqs": {g: str(reqs.get(g) or "").strip() for g in "ABCDEF"},
+        }
+    return out
+
+
+def _write_grades(schemes: dict):
+    try:
+        with open(GRADES_FILE, "w", encoding="utf-8") as f:
+            json.dump({"schemes": schemes}, f, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1287,6 +1351,7 @@ class Handler(BaseHTTPRequestHandler):
                 "indices": [{"code": c, "name": n, "secid": s}
                             for c, n, s in INDEX_LIST],
                 "ratings": _read_ratings(),
+                "grades": _read_grades(),
                 "stats_max": STATS_MAX_SAMPLES,
             })
         if self._need_auth():
@@ -1463,6 +1528,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._stats_start(body, "organize")
         if path == "/api/stats/run":
             return self._stats_start(body, "run")
+        if path == "/api/grades":
+            return self._grade_save(body)
         if path == "/api/ratings":
             return self._rating_save(body)
         if path == "/api/favorites/add":
@@ -1801,19 +1868,36 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "progress": plans["progress"][folder]})
 
     # ---- 收藏夹 ----
+    def _grade_save(self, body: dict):
+        """保存/删除某个选股条件的等级标准。"""
+        pat = str(body.get("pattern_name") or "自定义条件").strip()
+        schemes = _read_grades()
+        if body.get("delete"):
+            schemes.pop(pat, None)
+            _write_grades(schemes)
+            return self._json({"ok": True, "grades": schemes})
+        name = str(body.get("name") or "").strip() or (pat + "等级")
+        raw = body.get("reqs") if isinstance(body.get("reqs"), dict) else {}
+        schemes[pat] = {
+            "name": name,
+            "reqs": {g: str(raw.get(g) or "").strip() for g in "ABCDEF"},
+        }
+        _write_grades(schemes)
+        return self._json({"ok": True, "grades": schemes})
+
     def _rating_save(self, body: dict):
-        """设置/清除个股评级（A-F）。"""
-        code = str(body.get("code") or "").strip()
+        """按收藏标识码设置/清除评级（A-F）。"""
+        uid = str(body.get("uid") or "").strip()
         grade = str(body.get("grade") or "").strip().upper()
-        if not code:
-            return self._err(400, "缺少股票代码")
+        if not uid:
+            return self._err(400, "缺少标识码")
         if grade not in ("", "A", "B", "C", "D", "E", "F"):
             return self._err(400, "评级只能是 A-F")
         ratings = _read_ratings()
         if grade:
-            ratings[code] = grade
+            ratings[uid] = grade
         else:
-            ratings.pop(code, None)
+            ratings.pop(uid, None)
         _write_ratings(ratings)
         return self._json({"ok": True, "ratings": ratings})
 

@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261207g">
+<link rel="stylesheet" href="/static/style.css?v=20261207h">
 </head>
 <body class="theme-dark density-normal">
 
@@ -218,6 +218,24 @@
       </div>
 
       <div class="card">
+        <div class="card-head"><span>等级管理</span></div>
+        <div class="hint">每个选股条件一套评级标准：可改名称，并填写 A-F 各级的评级依据。</div>
+        <div class="field-row">
+          <label>选股条件</label>
+          <select id="gradePattern"></select>
+        </div>
+        <div class="field-row">
+          <label>标准名称</label>
+          <input id="gradeName" placeholder="例如：昨日跌停等级">
+        </div>
+        <div id="gradeReqs" class="grade-reqs"></div>
+        <div class="row2">
+          <button id="btnGradeSave" class="ghost">保存标准</button>
+          <button id="btnGradeDel" class="ghost danger-text">删除标准</button>
+        </div>
+      </div>
+
+      <div class="card">
         <div class="card-head"><span>选图标准</span>
           <button id="btnSaveCrit" class="link">保存</button>
         </div>
@@ -322,6 +340,7 @@
     <button id="chartLandscape" type="button" class="link">横屏</button>
   </div>
   <div id="ratingBar" class="rating-bar"></div>
+  <div id="ratingHint" class="rating-hint hidden"></div>
   <div class="chart-tools">
     <div class="seg" id="chartModes">
       <button data-mode="day" class="on">日K</button>
@@ -411,7 +430,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261207g"></script>
-<script src="/static/app.js?v=20261207g"></script>
+<script src="/static/chart.js?v=20261207h"></script>
+<script src="/static/app.js?v=20261207h"></script>
 </body>
 </html>
