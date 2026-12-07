@@ -2128,19 +2128,39 @@
     });
   }
 
+  function currentGradePattern() {
+    const sel = $("gradePattern");
+    if (!sel) return "";
+    if (sel.value === "__new__") return ($("gradeNewPattern")?.value || "").trim();
+    return sel.value;
+  }
+
+  function syncGradeNewRow() {
+    const isNew = $("gradePattern") && $("gradePattern").value === "__new__";
+    $("gradeNewRow")?.classList.toggle("hidden", !isNew);
+  }
+
   function fillGradePatterns() {
-    const input = $("gradePattern");
-    const listBox = $("gradePatternList");
-    if (!input || !listBox) return;
+    const sel = $("gradePattern");
+    if (!sel) return;
     const list = gradePatternOptions();
-    listBox.innerHTML = "";
+    const cur = sel.value;
+    sel.innerHTML = "";
     list.forEach((p) => {
       const op = document.createElement("option");
       op.value = p;
-      listBox.appendChild(op);
+      const scheme = S.grades[p];
+      op.textContent = scheme && scheme.name ? `${p}（${scheme.name}）` : p;
+      sel.appendChild(op);
     });
-    if (!input.value) input.value = list[0] || "";
-    fillGradeForm(input.value);
+    const nw = document.createElement("option");
+    nw.value = "__new__";
+    nw.textContent = "＋ 新增选股条件…";
+    sel.appendChild(nw);
+    if (cur && [...sel.options].some((o) => o.value === cur)) sel.value = cur;
+    syncGradeNewRow();
+    const pat = currentGradePattern();
+    if (pat) fillGradeForm(pat);
   }
 
   function renderFolderGrade() {
@@ -2180,7 +2200,7 @@
   }
 
   async function saveGrade(remove) {
-    const pat = $("gradePattern").value.trim();
+    const pat = currentGradePattern();
     if (!pat) { toast("请先填写选股条件名称"); return; }
     const reqs = {};
     document.querySelectorAll("#gradeReqs input").forEach((inp) => {
@@ -2198,7 +2218,13 @@
       });
       S.grades = r.grades || {};
       if (r.folder_grades) S.folderGrades = r.folder_grades;
-      fillGradeForm(pat);
+      fillGradePatterns();
+      const sel = $("gradePattern");
+      if (sel && [...sel.options].some((o) => o.value === pat)) {
+        sel.value = pat;
+        syncGradeNewRow();
+        fillGradeForm(pat);
+      }
       renderFolderGrade();
       renderRatingBar();
       toast(remove ? "已删除该条件的等级标准" : "等级标准已保存");
@@ -2494,7 +2520,16 @@
     $("aiProvider").addEventListener("change", onAiProvider);
     $("btnSaveAi").addEventListener("click", saveAi);
     $("gradePattern")?.addEventListener("change", () => {
-      fillGradeForm($("gradePattern").value);
+      syncGradeNewRow();
+      const pat = currentGradePattern();
+      if (pat) fillGradeForm(pat);
+      else {
+        $("gradeName").value = "";
+        document.querySelectorAll("#gradeReqs input").forEach((inp) => {
+          inp.value = "";
+        });
+        $("gradeNewPattern")?.focus();
+      }
     });
     $("btnGradeSave")?.addEventListener("click", () => saveGrade(false));
     $("btnGradeDel")?.addEventListener("click", () => saveGrade(true));

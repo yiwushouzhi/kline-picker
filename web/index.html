@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261207i">
+<link rel="stylesheet" href="/static/style.css?v=20261207j">
 </head>
 <body class="theme-dark density-normal">
 
@@ -226,9 +226,11 @@
         <div class="hint">每个选股条件一套评级标准：可改名称，并填写 A-F 各级的评级依据。</div>
         <div class="field-row">
           <label>选股条件</label>
-          <input id="gradePattern" list="gradePatternList"
-                 placeholder="选择或输入选股条件名称">
-          <datalist id="gradePatternList"></datalist>
+          <select id="gradePattern"></select>
+        </div>
+        <div class="field-row hidden" id="gradeNewRow">
+          <label>新条件名</label>
+          <input id="gradeNewPattern" placeholder="输入新的选股条件名称">
         </div>
         <div class="field-row">
           <label>标准名称</label>
@@ -436,7 +438,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261207i"></script>
-<script src="/static/app.js?v=20261207i"></script>
+<script src="/static/chart.js?v=20261207j"></script>
+<script src="/static/app.js?v=20261207j"></script>
 </body>
 </html>
