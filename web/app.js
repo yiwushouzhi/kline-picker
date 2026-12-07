@@ -12,6 +12,7 @@
 
   const THEME_BG = { dark: "#0f1115", light: "#ffffff", eye: "#f4f9f0" };
   const ACCENTS = ["#e5484d", "#e8890c", "#3b82f6", "#0ea5a5", "#22a55e", "#8b5cf6"];
+  const GRADES = ["A", "B", "C", "D", "E", "F"];
   const AI_PRESETS = {
     "DeepSeek": ["https://api.deepseek.com/chat/completions", "deepseek-chat"],
     "OpenAI": ["https://api.openai.com/v1/chat/completions", "gpt-4o-mini"],
@@ -54,6 +55,8 @@
     criteria: { tags: {}, current: "" },
     favView: "free",
     favRenderLimit: 120,
+    ratings: {},
+    ratingFilter: "",
     plans: {
       folder_labels: {}, stock_labels: {},
       folder_plan: null, stock_plan: null, progress: {}, editing: null,
@@ -145,6 +148,7 @@
     S.meta = meta;
     S.app = normalizeApp(meta.appearance);
     S.criteria = meta.criteria || { tags: {}, current: "" };
+    S.ratings = meta.ratings || {};
     applyAppearance();
     fillPresets(meta.presets || {});
     S.fav.folders = meta.folders || [];
@@ -773,6 +777,7 @@
   async function loadFavorites() {
     const r = await api("/api/favorites");
     S.fav = { folders: r.folders || [], items: r.items || [] };
+    if (r.ratings) S.ratings = r.ratings;
     S.favRenderLimit = 120;
     if (S.meta) S.meta.folders = S.fav.folders;
     if (S.folder && !S.fav.folders.includes(S.folder)) S.folder = "";
@@ -808,12 +813,34 @@
       const n = S.fav.items.filter((it) => it.folder === f).length;
       mk(f, `${f} ${n}`);
     });
+    renderRatingChips();
+  }
+
+  function renderRatingChips() {
+    const box = $("ratingChips");
+    if (!box) return;
+    box.innerHTML = "";
+    const mk = (grade, label) => {
+      const b = document.createElement("button");
+      b.className = "chip" + (S.ratingFilter === grade ? " on" : "");
+      b.textContent = label;
+      b.addEventListener("click", () => {
+        S.ratingFilter = grade;
+        S.favRenderLimit = 120;
+        renderRatingChips();
+        renderFavList();
+      });
+      box.appendChild(b);
+    };
+    mk("", "全部评级");
+    GRADES.forEach((g) => mk(g, g));
   }
 
   function visibleFavItems() {
     return S.fav.items
       .map((it, i) => ({ it, i }))
-      .filter(({ it }) => !S.folder || it.folder === S.folder);
+      .filter(({ it }) => (!S.folder || it.folder === S.folder) &&
+        (!S.ratingFilter || (S.ratings[it.code] || "") === S.ratingFilter));
   }
 
   function renderFavList() {
@@ -866,6 +893,13 @@
       tag.className = "tag";
       tag.textContent = it.pattern_name || "";
       if (it.pattern_name) main.appendChild(tag);
+      const grade = S.ratings[it.code];
+      if (grade) {
+        const g = document.createElement("span");
+        g.className = "grade";
+        g.textContent = grade;
+        main.appendChild(g);
+      }
       row.appendChild(main);
 
       const date = document.createElement("span");
@@ -1352,6 +1386,42 @@
     if (next) openChartEntry(next); else closeChart();
   }
 
+  function renderRatingBar() {
+    const box = $("ratingBar");
+    if (!box) return;
+    const item = S.current;
+    if (!item) { box.innerHTML = ""; return; }
+    const cur = S.ratings[item.code] || "";
+    box.innerHTML = "";
+    const label = document.createElement("span");
+    label.className = "label";
+    label.textContent = "评级";
+    box.appendChild(label);
+    GRADES.forEach((g) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.className = "rate" + (cur === g ? " on" : "");
+      b.textContent = g;
+      b.addEventListener("click", () => setRating(item.code, cur === g ? "" : g));
+      box.appendChild(b);
+    });
+  }
+
+  async function setRating(code, grade) {
+    try {
+      const r = await api("/api/ratings", {
+        method: "POST",
+        body: JSON.stringify({ code, grade }),
+      });
+      if (r.ratings) S.ratings = r.ratings;
+      renderRatingBar();
+      renderFavList();
+      toast(grade ? `${code} 已评级 ${grade}` : `${code} 已清除评级`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
+  }
+
   function openChart(item) {
     S.current = item;
     $("chartName").textContent = item.name || item.code;
@@ -1361,6 +1431,7 @@
     $("revealInfo").textContent = "";
     S.chartMode = "day";
     $("chartLandscape").textContent = "横屏";
+    renderRatingBar();
     syncChartModeButtons();
     if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
     requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });

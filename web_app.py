@@ -42,6 +42,7 @@ SETTINGS_FILE = os.path.join(data.app_data_dir(), "web_settings.json")
 PASSWORD_FILE = os.path.join(data.app_data_dir(), "web_password.txt")
 FAVORITES_FILE = os.path.join(data.app_data_dir(), "favorites.json")
 PATTERNS_FILE = os.path.join(data.app_data_dir(), "patterns.json")
+RATINGS_FILE = os.path.join(data.app_data_dir(), "ratings.json")
 PLANS_FILE = os.path.join(data.app_data_dir(), "plans.json")
 
 DEFAULT_FAV_FOLDER = "默认收藏夹"
@@ -263,6 +264,27 @@ def _load_patterns_file() -> dict:
 def _save_patterns_file(d: dict):
     try:
         with open(PATTERNS_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_ratings() -> dict:
+    """个股评级：{代码: A-F}。"""
+    try:
+        with open(RATINGS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {str(k): str(v) for k, v in d.items()
+            if str(v) in ("A", "B", "C", "D", "E", "F")}
+
+
+def _write_ratings(d: dict):
+    try:
+        with open(RATINGS_FILE, "w", encoding="utf-8") as f:
             json.dump(d, f, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         pass
@@ -1264,6 +1286,7 @@ class Handler(BaseHTTPRequestHandler):
                 "criteria": _criteria_data(),
                 "indices": [{"code": c, "name": n, "secid": s}
                             for c, n, s in INDEX_LIST],
+                "ratings": _read_ratings(),
                 "stats_max": STATS_MAX_SAMPLES,
             })
         if self._need_auth():
@@ -1317,7 +1340,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(502, f"分钟数据获取失败：{e}")
         if path == "/api/favorites":
             folders, items = _read_fav_data()
-            return self._json({"folders": folders, "items": items})
+            return self._json({"folders": folders, "items": items,
+                               "ratings": _read_ratings()})
         if path == "/api/patterns":
             return self._json({"patterns": _load_patterns_file(),
                                "folders": _read_fav_data()[0]})
@@ -1439,6 +1463,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._stats_start(body, "organize")
         if path == "/api/stats/run":
             return self._stats_start(body, "run")
+        if path == "/api/ratings":
+            return self._rating_save(body)
         if path == "/api/favorites/add":
             return self._fav_add(body)
         if path == "/api/favorites/add_bulk":
@@ -1775,6 +1801,22 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "progress": plans["progress"][folder]})
 
     # ---- 收藏夹 ----
+    def _rating_save(self, body: dict):
+        """设置/清除个股评级（A-F）。"""
+        code = str(body.get("code") or "").strip()
+        grade = str(body.get("grade") or "").strip().upper()
+        if not code:
+            return self._err(400, "缺少股票代码")
+        if grade not in ("", "A", "B", "C", "D", "E", "F"):
+            return self._err(400, "评级只能是 A-F")
+        ratings = _read_ratings()
+        if grade:
+            ratings[code] = grade
+        else:
+            ratings.pop(code, None)
+        _write_ratings(ratings)
+        return self._json({"ok": True, "ratings": ratings})
+
     def _fav_add(self, body: dict):
         code = str(body.get("code") or "").strip()
         name = str(body.get("name") or "").strip()

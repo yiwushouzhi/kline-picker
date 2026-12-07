@@ -595,6 +595,40 @@ body.theme-light .danger-text, body.theme-eye .danger-text { color: #b4232b; }
 #chartModes { flex: none; padding: 2px; gap: 2px; border-radius: 7px; }
 #chartModes button { flex: none; padding: 5px 9px; font-size: 12.5px; border-radius: 6px; }
 
+.rating-bar {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px 0;
+}
+.rating-bar .label { flex: none; font-size: 12px; color: var(--muted); }
+.rating-bar button {
+  flex: 1;
+  padding: 5px 0;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 7px;
+}
+.rating-bar button.on {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
+.grade {
+  margin-left: 5px;
+  padding: 0 5px;
+  font-size: 11px;
+  font-weight: 700;
+  line-height: 16px;
+  color: #fff;
+  background: var(--accent);
+  border-radius: 4px;
+}
+
 .legend { flex-wrap: wrap; gap: 10px; }
 .legend span { display: inline-flex; align-items: center; }
 .legend i { background: currentColor; }
@@ -758,6 +792,19 @@ body.chart-landscape #chartSheet .chart-actions button {
   color: #1f2328;
 }
 body.chart-landscape #chartSheet .chart-actions button.danger-text { color: #b4232b; }
+body.chart-landscape #chartSheet .rating-bar { padding: 2px 12px 4px; }
+body.chart-landscape #chartSheet .rating-bar .label { color: #6b7280; }
+body.chart-landscape #chartSheet .rating-bar button {
+  padding: 4px 0;
+  background: #f5f7fa;
+  border-color: #d8dde5;
+  color: #4b5563;
+}
+body.chart-landscape #chartSheet .rating-bar button.on {
+  color: #fff;
+  background: var(--accent);
+  border-color: var(--accent);
+}
 body.chart-landscape #chartSheet .chart-wrap { min-height: 0; }
 
 /* 实际横屏时，让K线尽量占满 */
