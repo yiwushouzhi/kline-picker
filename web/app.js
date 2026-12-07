@@ -57,6 +57,7 @@
     favRenderLimit: 120,
     ratings: {},
     grades: {},
+    folderGrades: {},
     ratingFilter: "",
     plans: {
       folder_labels: {}, stock_labels: {},
@@ -151,6 +152,7 @@
     S.criteria = meta.criteria || { tags: {}, current: "" };
     S.ratings = meta.ratings || {};
     S.grades = meta.grades || {};
+    S.folderGrades = meta.folder_grades || {};
     applyAppearance();
     fillPresets(meta.presets || {});
     S.fav.folders = meta.folders || [];
@@ -781,6 +783,7 @@
     const r = await api("/api/favorites");
     S.fav = { folders: r.folders || [], items: r.items || [] };
     if (r.ratings) S.ratings = r.ratings;
+    if (r.folder_grades) S.folderGrades = r.folder_grades;
     S.favRenderLimit = 120;
     if (S.meta) S.meta.folders = S.fav.folders;
     if (S.folder && !S.fav.folders.includes(S.folder)) S.folder = "";
@@ -818,6 +821,7 @@
       mk(f, `${f} ${n}`);
     });
     renderRatingChips();
+    renderFolderGrade();
   }
 
   function renderRatingChips() {
@@ -1415,7 +1419,11 @@
       box.appendChild(label);
       return;
     }
-    const scheme = S.grades[item.pattern_name || ""] || null;
+    const std = (item.folder && S.folderGrades[item.folder]) || "";
+    let scheme = std ? (S.grades[std] || null) : null;
+    if (!scheme && item.pattern_name) {
+      scheme = S.grades[item.pattern_name] || null;
+    }
     const cur = S.ratings[item.uid] || "";
     const label = document.createElement("span");
     label.className = "label";
@@ -2121,24 +2129,59 @@
   }
 
   function fillGradePatterns() {
-    const sel = $("gradePattern");
-    if (!sel) return;
-    const cur = sel.value;
+    const input = $("gradePattern");
+    const listBox = $("gradePatternList");
+    if (!input || !listBox) return;
     const list = gradePatternOptions();
-    sel.innerHTML = "";
+    listBox.innerHTML = "";
     list.forEach((p) => {
       const op = document.createElement("option");
       op.value = p;
-      op.textContent = p;
+      listBox.appendChild(op);
+    });
+    if (!input.value) input.value = list[0] || "";
+    fillGradeForm(input.value);
+  }
+
+  function renderFolderGrade() {
+    const sel = $("folderGrade");
+    if (!sel) return;
+    sel.innerHTML = "";
+    const follow = document.createElement("option");
+    follow.value = "";
+    follow.textContent = "跟随选股条件";
+    sel.appendChild(follow);
+    Object.keys(S.grades || {}).forEach((pat) => {
+      const op = document.createElement("option");
+      op.value = pat;
+      const nm = S.grades[pat] && S.grades[pat].name;
+      op.textContent = nm ? `${nm}（${pat}）` : pat;
       sel.appendChild(op);
     });
-    if (cur && list.includes(cur)) sel.value = cur;
-    fillGradeForm(sel.value);
+    const cur = (S.folder && S.folderGrades[S.folder]) || "";
+    sel.value = [...sel.options].some((o) => o.value === cur) ? cur : "";
+    sel.disabled = !S.folder;
+  }
+
+  async function saveFolderGrade() {
+    const sel = $("folderGrade");
+    if (!S.folder) { toast("请先选择收藏夹"); return; }
+    try {
+      const r = await api("/api/grades/folder", {
+        method: "POST",
+        body: JSON.stringify({ folder: S.folder, pattern_name: sel.value }),
+      });
+      S.folderGrades = r.folder_grades || S.folderGrades;
+      renderFolderGrade();
+      toast(sel.value ? "已设置该收藏夹的评价标准" : "已改为跟随选股条件");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message);
+    }
   }
 
   async function saveGrade(remove) {
-    const pat = $("gradePattern").value;
-    if (!pat) return;
+    const pat = $("gradePattern").value.trim();
+    if (!pat) { toast("请先填写选股条件名称"); return; }
     const reqs = {};
     document.querySelectorAll("#gradeReqs input").forEach((inp) => {
       reqs[inp.dataset.g] = inp.value.trim();
@@ -2154,7 +2197,9 @@
         }),
       });
       S.grades = r.grades || {};
+      if (r.folder_grades) S.folderGrades = r.folder_grades;
       fillGradeForm(pat);
+      renderFolderGrade();
       renderRatingBar();
       toast(remove ? "已删除该条件的等级标准" : "等级标准已保存");
     } catch (e) {
@@ -2453,6 +2498,7 @@
     });
     $("btnGradeSave")?.addEventListener("click", () => saveGrade(false));
     $("btnGradeDel")?.addEventListener("click", () => saveGrade(true));
+    $("folderGrade")?.addEventListener("change", saveFolderGrade);
     $("critSel").addEventListener("change", onCritSelected);
     $("btnSaveCrit").addEventListener("click", saveCriteriaCurrent);
     $("btnCritAdd").addEventListener("click", addCriteriaTag);

@@ -318,22 +318,23 @@ def _write_ratings(d: dict):
         pass
 
 
-def _default_grades() -> dict:
-    return {}
-
-
-def _read_grades() -> dict:
-    """等级标准：{选股条件名: {name, reqs:{A-F}}}。"""
+def _read_grades_raw() -> dict:
     try:
         with open(GRADES_FILE, encoding="utf-8") as f:
             d = json.load(f)
     except Exception:  # noqa: BLE001
-        return {}
+        return {"schemes": {}, "folder_schemes": {}}
     if not isinstance(d, dict):
-        return {}
-    schemes = d.get("schemes")
-    if not isinstance(schemes, dict):
-        return {}
+        return {"schemes": {}, "folder_schemes": {}}
+    schemes = d.get("schemes") if isinstance(d.get("schemes"), dict) else {}
+    folders = (d.get("folder_schemes")
+               if isinstance(d.get("folder_schemes"), dict) else {})
+    return {"schemes": schemes, "folder_schemes": folders}
+
+
+def _read_grades() -> dict:
+    """等级标准：{选股条件名: {name, reqs:{A-F}}}。"""
+    schemes = _read_grades_raw()["schemes"]
     out = {}
     for pat, item in schemes.items():
         if not isinstance(item, dict):
@@ -346,10 +347,19 @@ def _read_grades() -> dict:
     return out
 
 
-def _write_grades(schemes: dict):
+def _read_folder_grades() -> dict:
+    """收藏夹指定的评价标准：{收藏夹: 选股条件名}。"""
+    raw = _read_grades_raw()["folder_schemes"]
+    return {str(k): str(v) for k, v in raw.items() if str(v)}
+
+
+def _write_grades(schemes: dict, folder_schemes: dict | None = None):
+    if folder_schemes is None:
+        folder_schemes = _read_folder_grades()
     try:
         with open(GRADES_FILE, "w", encoding="utf-8") as f:
-            json.dump({"schemes": schemes}, f, ensure_ascii=False, indent=2)
+            json.dump({"schemes": schemes, "folder_schemes": folder_schemes},
+                      f, ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         pass
 
@@ -1352,6 +1362,7 @@ class Handler(BaseHTTPRequestHandler):
                             for c, n, s in INDEX_LIST],
                 "ratings": _read_ratings(),
                 "grades": _read_grades(),
+                "folder_grades": _read_folder_grades(),
                 "stats_max": STATS_MAX_SAMPLES,
             })
         if self._need_auth():
@@ -1406,7 +1417,8 @@ class Handler(BaseHTTPRequestHandler):
         if path == "/api/favorites":
             folders, items = _read_fav_data()
             return self._json({"folders": folders, "items": items,
-                               "ratings": _read_ratings()})
+                               "ratings": _read_ratings(),
+                               "folder_grades": _read_folder_grades()})
         if path == "/api/patterns":
             return self._json({"patterns": _load_patterns_file(),
                                "folders": _read_fav_data()[0]})
@@ -1530,6 +1542,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._stats_start(body, "run")
         if path == "/api/grades":
             return self._grade_save(body)
+        if path == "/api/grades/folder":
+            return self._grade_folder_save(body)
         if path == "/api/ratings":
             return self._rating_save(body)
         if path == "/api/favorites/add":
@@ -1874,8 +1888,11 @@ class Handler(BaseHTTPRequestHandler):
         schemes = _read_grades()
         if body.get("delete"):
             schemes.pop(pat, None)
-            _write_grades(schemes)
-            return self._json({"ok": True, "grades": schemes})
+            folders = _read_folder_grades()
+            folders = {k: v for k, v in folders.items() if v != pat}
+            _write_grades(schemes, folders)
+            return self._json({"ok": True, "grades": schemes,
+                               "folder_grades": folders})
         name = str(body.get("name") or "").strip() or (pat + "等级")
         raw = body.get("reqs") if isinstance(body.get("reqs"), dict) else {}
         schemes[pat] = {
@@ -1883,7 +1900,25 @@ class Handler(BaseHTTPRequestHandler):
             "reqs": {g: str(raw.get(g) or "").strip() for g in "ABCDEF"},
         }
         _write_grades(schemes)
-        return self._json({"ok": True, "grades": schemes})
+        return self._json({"ok": True, "grades": schemes,
+                           "folder_grades": _read_folder_grades()})
+
+    def _grade_folder_save(self, body: dict):
+        """给收藏夹指定评价标准。"""
+        folder = str(body.get("folder") or "").strip()
+        pat = str(body.get("pattern_name") or "").strip()
+        if not folder:
+            return self._err(400, "请先选择收藏夹")
+        schemes = _read_grades()
+        if pat and pat not in schemes:
+            return self._err(400, "该选股条件还没有等级标准")
+        folders = _read_folder_grades()
+        if pat:
+            folders[folder] = pat
+        else:
+            folders.pop(folder, None)
+        _write_grades(schemes, folders)
+        return self._json({"ok": True, "folder_grades": folders})
 
     def _rating_save(self, body: dict):
         """按收藏标识码设置/清除评级（A-F）。"""
@@ -2021,6 +2056,10 @@ class Handler(BaseHTTPRequestHandler):
             if it.get("folder") == old:
                 it["folder"] = new
         _write_fav_data(folders, items)
+        fgrades = _read_folder_grades()
+        if old in fgrades:
+            fgrades[new] = fgrades.pop(old)
+            _write_grades(_read_grades(), fgrades)
         return self._json({"ok": True, "folders": folders})
 
     def _fav_folder_delete(self, body: dict):
@@ -2034,6 +2073,10 @@ class Handler(BaseHTTPRequestHandler):
         kept_items = [it for it in items if it.get("folder") != name]
         removed = len(items) - len(kept_items)
         _write_fav_data(kept_folders, kept_items)
+        fgrades = _read_folder_grades()
+        if name in fgrades:
+            fgrades.pop(name, None)
+            _write_grades(_read_grades(), fgrades)
         return self._json({"ok": True, "removed": removed,
                            "folders": kept_folders})
 
