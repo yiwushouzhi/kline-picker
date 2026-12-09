@@ -21,16 +21,18 @@ from PySide6.QtCore import (QBuffer, QByteArray, QDate, QEvent, QIODevice,
 from PySide6.QtGui import (QAction, QActionGroup, QColor, QDesktopServices,
                            QFont, QIcon, QKeyEvent, QKeySequence, QPainter,
                            QPen, QPixmap, QPolygonF)
-from PySide6.QtWidgets import (QApplication, QCheckBox, QColorDialog,
-                               QComboBox, QDateEdit, QDialog,
-                               QDialogButtonBox, QFileDialog, QFontComboBox,
-                               QFrame, QGridLayout, QGroupBox, QHBoxLayout,
-                               QHeaderView, QInputDialog, QLabel, QLineEdit,
-                               QMainWindow, QMenu, QMessageBox, QPlainTextEdit,
-                               QDoubleSpinBox, QProgressBar, QProgressDialog,
-                               QPushButton, QScrollArea, QSpinBox, QSplitter,
-                               QTabWidget, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+from PySide6.QtWidgets import (QApplication, QButtonGroup, QCheckBox,
+                               QColorDialog, QComboBox, QDateEdit,
+                               QDialog, QDialogButtonBox, QFileDialog,
+                               QFontComboBox, QFrame, QGridLayout,
+                               QGroupBox, QHBoxLayout, QHeaderView,
+                               QInputDialog, QLabel, QLineEdit,
+                               QMainWindow, QMenu, QMessageBox,
+                               QPlainTextEdit, QDoubleSpinBox, QProgressBar,
+                               QProgressDialog, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter, QTabWidget,
+                               QTableWidget, QTableWidgetItem, QVBoxLayout,
+                               QWidget)
 
 import data
 from chart import DRAW_COLORS, KLineChart, REVEAL_AFTER_BARS
@@ -45,6 +47,8 @@ from theme import (ACCENTS, DEFAULT_ACCENT, DEFAULT_DENSITY, DEFAULT_THEME,
 
 PATTERNS_FILE = os.path.join(data.app_data_dir(), "patterns.json")
 FAVORITES_FILE = os.path.join(data.app_data_dir(), "favorites.json")
+RATINGS_FILE = os.path.join(data.app_data_dir(), "ratings.json")
+GRADES_FILE = os.path.join(data.app_data_dir(), "grades.json")
 
 # AI 统计：单只样本采集的K线窗口与样本上限，控制 token 用量
 STATS_PRE_BARS = 3        # 命中日前回看根数
@@ -116,12 +120,141 @@ def _read_fav_data():
 
 
 def _write_fav_data(folders: list, items: list):
+    _ensure_uids(items)
     try:
         with open(FAVORITES_FILE, "w", encoding="utf-8") as f:
             json.dump({"folders": folders, "items": items}, f,
                       ensure_ascii=False, indent=2)
     except Exception:  # noqa: BLE001
         pass
+
+
+def _ensure_uids(items: list) -> bool:
+    """给每条收藏分配全局唯一标识码（旧数据迁移）。"""
+    mx = 0
+    for it in items:
+        u = str(it.get("uid") or "").strip()
+        if u.startswith("K") and u[1:].isdigit():
+            mx = max(mx, int(u[1:]))
+    seen = set()
+    changed = False
+    for it in items:
+        u = str(it.get("uid") or "").strip()
+        if not u or u in seen:
+            mx += 1
+            u = f"K{mx:06d}"
+            it["uid"] = u
+            changed = True
+        seen.add(u)
+    return changed
+
+
+def _read_fav_data_with_uid():
+    """读收藏并自动补齐 UID。返回 (folders, items)。"""
+    folders, items = _read_fav_data()
+    if _ensure_uids(items):
+        _write_fav_data(folders, items)
+    return folders, items
+
+
+def _read_ratings() -> dict:
+    """评级绑定：{收藏标识码: A-F}。"""
+    try:
+        with open(RATINGS_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        return {}
+    if not isinstance(d, dict):
+        return {}
+    return {str(k): str(v) for k, v in d.items()
+            if str(v) in ("A", "B", "C", "D", "E", "F")}
+
+
+def _write_ratings(d: dict):
+    try:
+        with open(RATINGS_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _read_grades_raw() -> dict:
+    try:
+        with open(GRADES_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        return {"schemes": {}, "folder_schemes": {}}
+    if not isinstance(d, dict):
+        return {"schemes": {}, "folder_schemes": {}}
+    schemes = d.get("schemes") if isinstance(d.get("schemes"), dict) else {}
+    folders = (d.get("folder_schemes")
+               if isinstance(d.get("folder_schemes"), dict) else {})
+    return {"schemes": schemes, "folder_schemes": folders}
+
+
+def _read_grades() -> dict:
+    """等级标准：{选股条件名: {name, reqs:{A-F}}}。"""
+    schemes = _read_grades_raw()["schemes"]
+    out = {}
+    for pat, item in schemes.items():
+        if not isinstance(item, dict):
+            continue
+        reqs = item.get("reqs") if isinstance(item.get("reqs"), dict) else {}
+        out[str(pat)] = {
+            "name": str(item.get("name") or "").strip(),
+            "reqs": {g: str(reqs.get(g) or "").strip() for g in "ABCDEF"},
+        }
+    return out
+
+
+def _read_folder_grades() -> dict:
+    """收藏夹指定的评价标准：{收藏夹: 选股条件名}。"""
+    raw = _read_grades_raw()["folder_schemes"]
+    return {str(k): str(v) for k, v in raw.items() if str(v)}
+
+
+def _write_grades(schemes: dict, folder_schemes: dict | None = None):
+    if folder_schemes is None:
+        folder_schemes = _read_folder_grades()
+    try:
+        with open(GRADES_FILE, "w", encoding="utf-8") as f:
+            json.dump({"schemes": schemes, "folder_schemes": folder_schemes},
+                      f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+# 评级颜色（QSS 用十六进制）
+GRADE_COLORS = {
+    "A": "#1f9d55",
+    "B": "#2a84b5",
+    "C": "#d0a020",
+    "D": "#c06020",
+    "E": "#b03030",
+    "F": "#707070",
+}
+
+
+def _grade_by_uid(uid: str, ratings: dict) -> str:
+    """按 UID 取评级（已做大写归一）。"""
+    if not uid:
+        return ""
+    g = str(ratings.get(uid, "")).strip().upper()
+    return g if g in ("A", "B", "C", "D", "E", "F") else ""
+
+
+def _resolve_item_grade(item: dict, ratings: dict, folder_grades: dict,
+                        grades: dict) -> str:
+    """确定某收藏条目的评级（若绑定了等级标准则优先）。"""
+    uid = str(item.get("uid") or "")
+    # 1. 收藏夹指定的等级标准覆盖 pattern_name
+    folder = str(item.get("folder") or "")
+    pat = folder_grades.get(folder)
+    if not pat:
+        pat = str(item.get("pattern_name") or "")
+    scheme = grades.get(pat) if pat else None
+    # 目前电脑端按 UID 直接取评级，等级标准暂只用于管理/展示
+    return _grade_by_uid(uid, ratings)
 
 
 def _load_patterns_file() -> dict:
@@ -260,6 +393,197 @@ class FavFolderDialog(QDialog):
 
     def folder(self) -> str:
         return self.cb.currentText()
+
+
+class GradeSchemeDialog(QDialog):
+    """等级标准管理：选股条件 → 标准名称 + A-F 依据。"""
+
+    def __init__(self, presets: list, grades: dict, patterns: dict,
+                 items_with_pnames: set, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("等级标准管理")
+        self.setMinimumWidth(560)
+        self.resize(640, 520)
+        self._grades = grades          # {pat: {name, reqs:{A-F}}}
+        self._current = ""
+        self._reqs = {}
+        self._name_edit = None
+        self._req_edits = {}
+
+        root = QHBoxLayout(self)
+        # 左侧：选股条件列表
+        v1 = QVBoxLayout()
+        v1.addWidget(QLabel("选股条件"))
+        self.list_cb = QComboBox()
+        self.list_cb.setEditable(False)
+        self._reload_combos(presets, patterns, items_with_pnames)
+        self.list_cb.currentTextChanged.connect(self._on_pat_selected)
+        v1.addWidget(self.list_cb, stretch=1)
+        # "新增条件"选项后的输入框
+        self.ed_new = QLineEdit()
+        self.ed_new.setPlaceholderText("在此输入新的选股条件名称…")
+        self.ed_new.hide()
+        v1.addWidget(self.ed_new)
+        row_btns = QHBoxLayout()
+        self.btn_save = QPushButton("保存标准")
+        self.btn_save.clicked.connect(self._save)
+        self.btn_del = QPushButton("删除标准")
+        self.btn_del.setStyleSheet("QPushButton { color: #c03030; }")
+        self.btn_del.clicked.connect(self._delete)
+        row_btns.addWidget(self.btn_save)
+        row_btns.addWidget(self.btn_del)
+        v1.addLayout(row_btns)
+        root.addLayout(v1, stretch=1)
+
+        # 右侧：标准名称 + A-F 依据
+        right = QVBoxLayout()
+        right.addWidget(QLabel("标准名称"))
+        self._name_edit = QLineEdit()
+        self._name_edit.setPlaceholderText("例如：趋势强度评级")
+        right.addWidget(self._name_edit)
+        right.addWidget(QLabel("各级评级依据（留空表示不适用）"))
+        grid = QGridLayout()
+        grid.addWidget(QLabel("等级"), 0, 0)
+        grid.addWidget(QLabel("依据"), 0, 1)
+        self._req_edits = {}
+        for i, g in enumerate("ABCDEF", start=1):
+            lbl = QLabel(f"{g}")
+            color = GRADE_COLORS.get(g, "#888")
+            lbl.setStyleSheet(f"color: {color}; font-weight: bold;")
+            edit = QLineEdit()
+            edit.setPlaceholderText(f"{g} 级评级依据")
+            self._req_edits[g] = edit
+            grid.addWidget(lbl, i, 0)
+            grid.addWidget(edit, i, 1)
+        right.addLayout(grid, stretch=1)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.button(QDialogButtonBox.Ok).setText("关闭")
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        right.addWidget(bb)
+        root.addLayout(right, stretch=2)
+
+        self._on_pat_selected(self.list_cb.currentText())
+
+    def _reload_combos(self, presets: list, patterns: dict, pnames: set):
+        """重建选股条件下拉：presets + grades 键 + patterns 键 + 收藏中出现的名称 + 自定义 + 新增入口。"""
+        seen = []
+        for src in (presets, list(self._grades.keys()),
+                    list(patterns.keys()), list(pnames)):
+            for s in src:
+                s = str(s or "").strip()
+                if s and s not in seen:
+                    seen.append(s)
+        seen.append("自定义条件")
+        seen.append("＋ 新增选股条件…")
+        self.list_cb.blockSignals(True)
+        self.list_cb.clear()
+        self.list_cb.addItems(seen)
+        self.list_cb.blockSignals(False)
+
+    def _on_pat_selected(self, text: str):
+        is_new = text == "＋ 新增选股条件…"
+        self.ed_new.setVisible(is_new)
+        if is_new:
+            self.ed_new.setFocus()
+            self.ed_new.selectAll()
+            self._current = ""
+            self._fill_form("自定义条件", {})
+            self.btn_del.setEnabled(False)
+            return
+        self._current = text
+        scheme = self._grades.get(text, {})
+        self._fill_form(text, scheme)
+        self.btn_del.setEnabled(bool(scheme))
+
+    def _fill_form(self, default_name: str, scheme: dict):
+        self._name_edit.blockSignals(True)
+        n = str(scheme.get("name") or "").strip() or default_name + "等级"
+        self._name_edit.setText(n)
+        self._name_edit.blockSignals(False)
+        reqs = scheme.get("reqs") if isinstance(scheme.get("reqs"), dict) else {}
+        for g, edit in self._req_edits.items():
+            edit.blockSignals(True)
+            edit.setText(str(reqs.get(g) or ""))
+            edit.blockSignals(False)
+
+    def _save(self):
+        pat = self._current
+        if not pat and self.ed_new.isVisible():
+            pat = self.ed_new.text().strip()
+            if not pat:
+                QMessageBox.information(self, "等级标准", "请输入新的选股条件名称")
+                return
+        if not pat:
+            QMessageBox.information(self, "等级标准", "请先选择一个选股条件")
+            return
+        name = self._name_edit.text().strip() or (pat + "等级")
+        reqs = {g: edit.text().strip() for g, edit in self._req_edits.items()}
+        self._grades[pat] = {"name": name, "reqs": reqs}
+        # 把 grades 里已有的 pat 重新加到下拉顶部，方便连续编辑
+        self._current = pat
+        if self.ed_new.isVisible() and pat not in [self.list_cb.itemText(i)
+                                                    for i in range(self.list_cb.count())]:
+            self.list_cb.blockSignals(True)
+            # 倒数第二项是 "自定义条件"，最末是 "新增…"
+            idx = self.list_cb.count() - 2
+            self.list_cb.insertItem(idx, pat)
+            self.list_cb.setCurrentText(pat)
+            self.list_cb.blockSignals(False)
+            self.ed_new.hide()
+        self.btn_del.setEnabled(True)
+        self.parent().statusBar().showMessage(f"已保存等级标准：{pat}")
+
+    def _delete(self):
+        pat = self._current
+        if not pat or pat not in self._grades:
+            return
+        ret = QMessageBox.question(
+            self, "删除等级标准",
+            f"删除「{pat}」的等级标准？\n（使用此标准的收藏夹将自动清空绑定）",
+            QMessageBox.Yes | QMessageBox.No, QMessageBox.No)
+        if ret != QMessageBox.Yes:
+            return
+        self._grades.pop(pat, None)
+        self.btn_del.setEnabled(False)
+        self.parent().statusBar().showMessage(f"已删除等级标准：{pat}")
+
+    def result_grades(self) -> dict:
+        return dict(self._grades)
+
+
+class FolderGradeDialog(QDialog):
+    """给收藏夹指定评价标准。"""
+
+    def __init__(self, folder: str, grades: dict, current_pat: str,
+                 folders: list, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"「{folder}」评价标准")
+        self.setMinimumWidth(360)
+        self._folder = folder
+        v = QVBoxLayout(self)
+        v.addWidget(QLabel(f"收藏夹「{folder}」当前使用："))
+        self.cb = QComboBox()
+        self.cb.addItem("（不指定，按各条目自己的选股条件）", "")
+        for pat in grades:
+            self.cb.addItem(pat, pat)
+        if current_pat:
+            idx = self.cb.findData(current_pat)
+            if idx >= 0:
+                self.cb.setCurrentIndex(idx)
+        v.addWidget(self.cb)
+        hint = QLabel("指定后，该收藏夹内所有收藏条目在 K 线界面评级时会按此标准统一；"
+                      "未指定时按条目各自的选股条件匹配。")
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #888;")
+        v.addWidget(hint)
+        bb = QDialogButtonBox(QDialogButtonBox.Ok | QDialogButtonBox.Cancel)
+        bb.accepted.connect(self.accept)
+        bb.rejected.connect(self.reject)
+        v.addWidget(bb)
+
+    def selected_pat(self) -> str:
+        return self.cb.currentData() or ""
 
 
 class ColorSchemeDialog(QDialog):
@@ -1119,6 +1443,10 @@ class MainWindow(QMainWindow):
         mcrit = self.menuBar().addMenu("选图标准")
         mcrit.addAction("选图标准…", self.on_pick_criteria)
 
+        mgrade = self.menuBar().addMenu("等级评价")
+        mgrade.addAction("等级标准…", self.on_grade_schemes)
+        mgrade.addAction("当前收藏夹评价标准…", self.on_current_folder_grade)
+
         mai = self.menuBar().addMenu("AI")
         mai.addAction("AI 设置…", self.on_ai_config)
 
@@ -1860,6 +2188,26 @@ class MainWindow(QMainWindow):
         self.btn_fav.setCursor(Qt.PointingHandCursor)
         self.btn_fav.setToolTip("把当前K线显示的个股加入收藏（等同 Insert 键）")
         self.btn_fav.clicked.connect(self.on_favorite_current)
+        # 评级按钮组（仅在收藏夹来源时显示）
+        self._grade_label = QLabel("评级")
+        self._grade_label.hide()
+        self._grade_buttons = {}
+        self._grade_group = QButtonGroup(self)
+        self._grade_group.setExclusive(True)
+        for g in ("A", "B", "C", "D", "E", "F"):
+            bg = QPushButton(g)
+            bg.setCheckable(True)
+            bg.setFixedWidth(28)
+            bg.setCursor(Qt.PointingHandCursor)
+            bg.setToolTip(f"评级 {g}（再次点击清除）")
+            bg.hide()
+            if g in GRADE_COLORS:
+                bg.setStyleSheet(
+                    f"QPushButton:checked {{ background: {GRADE_COLORS[g]}; color: white; border: 1px solid {GRADE_COLORS[g]}; }}"
+                )
+            bg.clicked.connect(lambda _c=False, gg=g: self._on_grade_click(gg))
+            self._grade_buttons[g] = bg
+            self._grade_group.addButton(bg)
         mode_btns = (self.btn_day, self.btn_trend, self.btn_m1, self.btn_m5)
         for b in mode_btns:
             b.setCheckable(True)
@@ -1876,6 +2224,12 @@ class MainWindow(QMainWindow):
         bar.addWidget(self.btn_sidebar)
         bar.addWidget(self._make_sep())
         bar.addWidget(self.btn_fav)
+        # 评级按钮（初始隐藏）
+        bar.addWidget(self._make_sep())
+        bar.addWidget(self._grade_label)
+        for g in ("A", "B", "C", "D", "E", "F"):
+            bar.addWidget(self._grade_buttons[g])
+        self._grade_btns_group = (self._grade_label, *self._grade_buttons.values())
         menu = QMenu(self)
         for tname, hexv in [("深黑", "#0f1115"), ("纯黑", "#000000"),
                             ("深蓝", "#101820"), ("浅灰", "#f0f0f0")]:
@@ -2266,6 +2620,76 @@ class MainWindow(QMainWindow):
         else:
             self.statusBar().showMessage("选图标准已清空")
 
+    # ---------------- 等级评价 ----------------
+    def _collect_pnames_from_items(self) -> set:
+        folders, items = _read_fav_data_with_uid()
+        return {str(it.get("pattern_name") or "").strip() for it in items
+                if str(it.get("pattern_name") or "").strip()}
+
+    def on_grade_schemes(self):
+        """打开等级标准管理对话框。"""
+        from deepseek_client import AI_PRESETS
+        grades = _read_grades()
+        patterns = _load_patterns_file()
+        items_pnames = self._collect_pnames_from_items()
+        dlg = GradeSchemeDialog(list(AI_PRESETS.keys()), grades,
+                                patterns, items_pnames, self)
+        ret = dlg.exec()
+        if ret != QDialog.Accepted:
+            return
+        new_grades = dlg.result_grades()
+        schemes = dict(new_grades)
+        folder_schemes = _read_folder_grades()
+        # 删除标准时清理引用
+        folder_schemes = {f: p for f, p in folder_schemes.items()
+                          if p in schemes}
+        _write_grades(schemes, folder_schemes)
+        self.statusBar().showMessage(
+            f"等级标准已更新：{len(schemes)} 个选股条件有标准")
+
+    def _current_or_choose_folder(self) -> str:
+        """取当前收藏夹，没选中时让用户选一个。"""
+        cur = self._active_fav_folder() or self._last_fav_folder
+        folders, _items = _read_fav_data_with_uid()
+        if cur and cur in folders:
+            return cur
+        if not folders:
+            return ""
+        name, ok = QInputDialog.getItem(
+            self, "选择收藏夹", "要为哪个收藏夹指定评价标准？",
+            folders, 0, False)
+        return name if ok else ""
+
+    def on_current_folder_grade(self):
+        folder = self._current_or_choose_folder()
+        if not folder:
+            self.statusBar().showMessage("请先新建收藏夹")
+            return
+        self._open_folder_grade_dialog(folder)
+
+    def _open_folder_grade_dialog(self, folder: str):
+        grades = _read_grades()
+        folders, _items = _read_fav_data_with_uid()
+        folder_grades = _read_folder_grades()
+        cur_pat = folder_grades.get(folder, "")
+        dlg = FolderGradeDialog(folder, grades, cur_pat, folders, self)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        pat = dlg.selected_pat()
+        folder_grades = _read_folder_grades()
+        schemes = _read_grades()
+        if pat:
+            if pat not in schemes:
+                QMessageBox.warning(self, "评价标准",
+                                    f"选股条件「{pat}」还没有等级标准，请先到「等级评价 → 等级标准」里创建")
+                return
+            folder_grades[folder] = pat
+        else:
+            folder_grades.pop(folder, None)
+        _write_grades(schemes, folder_grades)
+        self.statusBar().showMessage(
+            f"收藏夹「{folder}」评价标准：{pat or '（不指定）'}")
+
     def _attach_image(self, qimg):
         if qimg.isNull():
             return
@@ -2518,6 +2942,7 @@ class MainWindow(QMainWindow):
         self._cur_draw_code = code
         self._view_stock = (code, name, date)
         self._day_want = code
+        self._grade_buttons_sync()
         self.chart.set_drawings(_load_drawings(code))
         # 先用本地缓存秒显，网络数据在后台补齐
         cached = data.read_day_cache(code)
@@ -2591,9 +3016,12 @@ class MainWindow(QMainWindow):
         w = QWidget()
         v = QVBoxLayout(w)
         v.setContentsMargins(0, 0, 0, 0)
-        t = QTableWidget(0, 4)
-        t.setHorizontalHeaderLabels(["代码", "名称", "命中日期", "选股条件"])
+        t = QTableWidget(0, 5)
+        t.setHorizontalHeaderLabels(["代码", "名称", "命中日期", "选股条件", "评级"])
         t.horizontalHeader().setSectionResizeMode(QHeaderView.Stretch)
+        # 评级列较窄、固定宽度视觉更整齐
+        t.setColumnWidth(4, 46)
+        t.horizontalHeader().setSectionResizeMode(4, QHeaderView.Fixed)
         t.setSelectionBehavior(QTableWidget.SelectRows)
         t.setSelectionMode(QTableWidget.ExtendedSelection)
         t.setEditTriggers(QTableWidget.NoEditTriggers)
@@ -2605,7 +3033,8 @@ class MainWindow(QMainWindow):
         return w, t
 
     def _refresh_fav_table(self, switch: bool = True):
-        folders, items = _read_fav_data()
+        folders, items = _read_fav_data_with_uid()
+        ratings = _read_ratings()
         cur = self._active_fav_folder() or self._last_fav_folder
         stay_on_results = self.tabs.currentIndex() == 0
         self._fav_busy = True
@@ -2628,6 +3057,16 @@ class MainWindow(QMainWindow):
                         item.setToolTip(json.dumps(it["pattern"],
                                                    ensure_ascii=False, indent=2))
                     t.setItem(r, c, item)
+                # 评级列
+                grade = _grade_by_uid(str(it.get("uid", "")), ratings)
+                gitem = QTableWidgetItem(grade)
+                gitem.setTextAlignment(Qt.AlignCenter)
+                if grade and grade in GRADE_COLORS:
+                    gitem.setForeground(QColor(GRADE_COLORS[grade]))
+                    font = gitem.font()
+                    font.setBold(True)
+                    gitem.setFont(font)
+                t.setItem(r, 4, gitem)
             t.clearSelection()
             self.tabs.addTab(page, f"{f} ({len(fitems)})")
             self._fav_pages.append((f, t))
@@ -2676,6 +3115,62 @@ class MainWindow(QMainWindow):
         else:
             spec, pname = self._current_spec_pname()
         self._favorite_add(code, name, date, spec, pname)
+
+    def _current_view_uid(self) -> str:
+        """找到当前 K 线视图对应的收藏条 UID（仅收藏夹来源有值）。"""
+        if not self._view_from_fav:
+            return ""
+        code, name, date = self._view_stock
+        folders, items = _read_fav_data_with_uid()
+        for it in items:
+            if (it.get("code") == code and it.get("date") == date
+                    and str(it.get("pattern_name") or "")
+                    == str(self._view_pname or "")):
+                return str(it.get("uid") or "")
+        return ""
+
+    def _grade_buttons_set_visible(self, visible: bool):
+        for w in self._grade_btns_group:
+            w.setVisible(visible)
+
+    def _grade_buttons_sync(self):
+        """当前视图切换时同步评级按钮的显示与高亮状态。"""
+        visible = self._view_from_fav and bool(self._view_stock[0])
+        self._grade_buttons_set_visible(visible)
+        for g, btn in self._grade_buttons.items():
+            btn.blockSignals(True)
+            btn.setChecked(False)
+            btn.blockSignals(False)
+        if visible:
+            uid = self._current_view_uid()
+            if uid:
+                g = _grade_by_uid(uid, _read_ratings())
+                if g and g in self._grade_buttons:
+                    btn = self._grade_buttons[g]
+                    btn.blockSignals(True)
+                    btn.setChecked(True)
+                    btn.blockSignals(False)
+
+    def _on_grade_click(self, grade: str):
+        """点击 A-F 评级按钮：设置；若当前已是该评级则清除。"""
+        uid = self._current_view_uid()
+        if not uid:
+            self.statusBar().showMessage("当前个股不在收藏夹中，无法评级")
+            self._grade_buttons_sync()
+            return
+        ratings = _read_ratings()
+        cur = _grade_by_uid(uid, ratings)
+        if cur == grade:
+            ratings.pop(uid, None)
+            action = "清除评级"
+        else:
+            ratings[uid] = grade
+            action = f"评级 {grade}"
+        _write_ratings(ratings)
+        self._grade_buttons_sync()
+        # 刷新收藏夹列表里的评级列
+        self._refresh_fav_table(switch=False)
+        self.statusBar().showMessage(f"{uid} → {action}")
 
     def _favorite_add(self, code: str, name: str, date: str,
                       spec, pname: str):
@@ -2915,6 +3410,12 @@ class MainWindow(QMainWindow):
         for it in items:
             if it.get("folder") == old:
                 it["folder"] = name
+        # 同步 folder_schemes 里的绑定
+        schemes = _read_grades()
+        folder_grades = _read_folder_grades()
+        if old in folder_grades:
+            folder_grades[name] = folder_grades.pop(old)
+            _write_grades(schemes, folder_grades)
         _write_fav_data(folders, items)
         self._last_fav_folder = name
         self._refresh_fav_table()
@@ -2939,6 +3440,12 @@ class MainWindow(QMainWindow):
             return
         folders = [f for f in folders if f != old]
         items = [it for it in items if it.get("folder") != old]
+        # 清理 folder_schemes 里的绑定
+        schemes = _read_grades()
+        folder_grades = _read_folder_grades()
+        if old in folder_grades:
+            folder_grades.pop(old, None)
+            _write_grades(schemes, folder_grades)
         _write_fav_data(folders, items)
         self._last_fav_folder = folders[0]
         self._refresh_fav_table()
@@ -2956,9 +3463,13 @@ class MainWindow(QMainWindow):
         if idx <= 0:
             return
         self.tabs.setCurrentIndex(idx)
+        folder = self.tabs.tabText(idx).split(" (")[0]
         menu = QMenu(self)
         menu.addAction("重命名收藏夹", self.on_rename_fav_folder)
         menu.addAction("删除收藏夹", self.on_delete_fav_folder)
+        menu.addSeparator()
+        menu.addAction("指定评价标准…",
+                       lambda: self._open_folder_grade_dialog(folder))
         menu.exec(self.tabs.tabBar().mapToGlobal(pos))
 
     def on_load_fav_pattern(self):
@@ -3369,8 +3880,11 @@ class MainWindow(QMainWindow):
             data = {
                 "version": 1,
                 "export_time": datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
-                "favorites": dict(zip(("folders", "items"), _read_fav_data())),
+                "favorites": dict(zip(("folders", "items"),
+                                      _read_fav_data_with_uid())),
                 "patterns": _load_patterns_file(),
+                "ratings": _read_ratings(),
+                "grades": _read_grades_raw(),
                 "drawings": {},
             }
             # 导出所有画线标注
@@ -3410,6 +3924,22 @@ class MainWindow(QMainWindow):
                 d.update(pats)
                 _save_patterns_file(d)
                 self._refresh_patterns()
+            # 导入评级
+            ratings = data.get("ratings")
+            if ratings and isinstance(ratings, dict):
+                _write_ratings({str(k): str(v) for k, v in ratings.items()
+                                if str(v) in ("A", "B", "C", "D", "E", "F")})
+                self._refresh_fav_table(switch=False)
+                self._grade_buttons_sync()
+            # 导入等级标准（含收藏夹绑定）
+            grades_raw = data.get("grades")
+            if grades_raw and isinstance(grades_raw, dict):
+                schemes = (grades_raw.get("schemes")
+                           if isinstance(grades_raw.get("schemes"), dict) else {})
+                folder_schemes = (grades_raw.get("folder_schemes")
+                                  if isinstance(grades_raw.get("folder_schemes"),
+                                                dict) else {})
+                _write_grades(schemes, folder_schemes)
             # 导入画线标注
             drawings = data.get("drawings")
             if drawings and isinstance(drawings, dict):
