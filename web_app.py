@@ -45,6 +45,7 @@ PATTERNS_FILE = os.path.join(data.app_data_dir(), "patterns.json")
 RATINGS_FILE = os.path.join(data.app_data_dir(), "ratings.json")
 GRADES_FILE = os.path.join(data.app_data_dir(), "grades.json")
 PLANS_FILE = os.path.join(data.app_data_dir(), "plans.json")
+TRAIN_FILE = os.path.join(data.app_data_dir(), "train_sessions.json")
 
 DEFAULT_FAV_FOLDER = "默认收藏夹"
 REVEAL_AFTER_BARS = 5        # 与电脑版 chart.REVEAL_AFTER_BARS 保持一致
@@ -91,6 +92,14 @@ MAX_BODY = 16 * 1024 * 1024
 STATS_PRE_BARS = 3
 STATS_FWD_BARS = 8
 STATS_MAX_SAMPLES = 80
+
+# 双盲训练
+TRAIN_BASE_DEFAULT = 100000      # 默认模拟本金（满仓进出，无需设置仓位）
+TRAIN_PRE_BARS_DEFAULT = 60      # 默认起点前预显 K 线数
+TRAIN_FWD_BARS_DEFAULT = 120     # 默认起点后至少要有多少根可揭示
+TRAIN_MAX_SESSIONS = 1000        # 历史记录上限，超出删最旧
+TRAIN_PICK_TRIES = 40            # 随机选股+选起点的重试次数
+_train_lock = threading.Lock()
 
 # 可叠加的指数（代码, 名称, 东财 secid）
 INDEX_LIST = [
@@ -366,6 +375,325 @@ def _write_grades(schemes: dict, folder_schemes: dict | None = None):
 
 def _default_plans() -> dict:
     return {"folder_plans": {}, "stock_plans": {}, "progress": {}}
+
+
+# ===================== 双盲 K 线训练 =====================
+
+def _read_train_raw() -> dict:
+    try:
+        with open(TRAIN_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        return {"seq": 0, "sessions": []}
+    if not isinstance(d, dict):
+        return {"seq": 0, "sessions": []}
+    if not isinstance(d.get("sessions"), list):
+        d["sessions"] = []
+    if not isinstance(d.get("seq"), int):
+        d["seq"] = 0
+    return d
+
+
+def _write_train_raw(d: dict):
+    try:
+        with open(TRAIN_FILE, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, indent=2)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def _train_new_id(raw: dict) -> str:
+    raw["seq"] = int(raw.get("seq") or 0) + 1
+    return f"T{raw['seq']:06d}"
+
+
+def _train_close_price(chart: dict, date: str):
+    """从训练图表中取某日收盘价（不存在返回 None）。"""
+    dates = chart.get("dates") or []
+    close = chart.get("close") or []
+    if date in dates:
+        idx = dates.index(date)
+        if idx < len(close) and close[idx] is not None:
+            return float(close[idx])
+    return None
+
+
+def _train_stats(session: dict) -> dict:
+    """根据交易记录 + 图表收盘价计算：收益率/收益额/胜率等。"""
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    close = chart.get("close") or []
+    base = float(session.get("base") or TRAIN_BASE_DEFAULT)
+    trades = sorted(session.get("trades") or [],
+                    key=lambda t: (t.get("date", ""), t.get("ts", 0)))
+    cash = base
+    shares = 0.0
+    open_pos = None          # {date, price, cost, id}
+    closed = []              # {buy_id, buy_date, sell_date, pnl, ret, win}
+    last_close = close[-1] if close and close[-1] is not None else None
+    for t in trades:
+        action = t.get("action")
+        price = t.get("price")
+        if price is None:
+            price = _train_close_price(chart, t.get("date", ""))
+        if price is None or price <= 0:
+            continue
+        if action == "buy":
+            if shares <= 0 and cash > 0:
+                shares = cash / price
+                open_pos = {"date": t.get("date"), "price": price,
+                            "cost": cash, "id": t.get("id")}
+                cash = 0.0
+        elif action == "sell":
+            if shares > 0:
+                proceeds = shares * price
+                if open_pos:
+                    pnl = proceeds - open_pos["cost"]
+                    ret = pnl / open_pos["cost"] if open_pos["cost"] else 0.0
+                    closed.append({
+                        "buy_id": open_pos["id"], "buy_date": open_pos["date"],
+                        "sell_date": t.get("date"), "buy_price": open_pos["price"],
+                        "sell_price": price, "pnl": pnl, "ret": ret,
+                        "win": pnl > 0,
+                    })
+                cash = proceeds
+                shares = 0.0
+                open_pos = None
+    # 未平仓按最后一根收盘价估值
+    if shares > 0 and last_close is not None:
+        equity = cash + shares * float(last_close)
+    else:
+        equity = cash
+    profit = equity - base
+    ret_total = profit / base if base else 0.0
+    wins = sum(1 for c in closed if c["win"])
+    return {
+        "base": base,
+        "equity": round(equity, 2),
+        "profit": round(profit, 2),
+        "return": round(ret_total * 100, 3),       # 百分比
+        "holding": shares > 0,
+        "open_position": ({"id": open_pos["id"], "date": open_pos["date"],
+                           "price": open_pos["price"]} if open_pos else None),
+        "trades": len(trades),
+        "closed": len(closed),
+        "wins": wins,
+        "winrate": round(wins / len(closed) * 100, 1) if closed else 0.0,
+        "rounds": closed,
+    }
+
+
+def _train_summary(session: dict) -> dict:
+    """列表用的轻量摘要：未结束时隐藏真实股票信息。"""
+    st = _train_stats(session)
+    ended = session.get("status") == "ended"
+    return {
+        "id": session.get("id"),
+        "created": session.get("created"),
+        "start_date": session.get("start_date"),
+        "status": session.get("status"),
+        "base": st["base"],
+        "profit": st["profit"],
+        "return": st["return"],
+        "winrate": st["winrate"],
+        "closed": st["closed"],
+        "wins": st["wins"],
+        "trades": st["trades"],
+        "holding": st["holding"],
+        "name": session.get("name") if ended else "",
+        "code": session.get("code") if ended else "",
+    }
+
+
+def _train_mask_chart(chart: dict) -> dict:
+    """双盲：隐藏真实代码/名称/来源等可识别字段。"""
+    out = dict(chart)
+    out["code"] = ""
+    out["name"] = "双盲训练"
+    out["source"] = ""
+    out["match_date"] = chart.get("match_date") or ""
+    return out
+
+
+def _train_session_public(session: dict, include_chart: bool) -> dict:
+    """返回给前端的会话：{session, chart}，未结束时图表脱敏。"""
+    ended = session.get("status") == "ended"
+    st = _train_stats(session)
+    sess = {
+        "id": session.get("id"),
+        "created": session.get("created"),
+        "start_date": session.get("start_date"),
+        "pre_bars": session.get("pre_bars"),
+        "forward_days": session.get("forward_days"),
+        "base": st["base"],
+        "status": session.get("status"),
+        "stats": st,
+        "trades": session.get("trades") or [],
+    }
+    if ended:
+        sess["code"] = session.get("code")
+        sess["name"] = session.get("name")
+    out: dict = {"session": sess}
+    if include_chart:
+        chart = session.get("chart") or {}
+        if ended:
+            # 查看历史：揭示全部 K 线
+            full = dict(chart)
+            n = len(full.get("dates") or [])
+            full["reveal_end"] = max(0, n - 1)
+            out["chart"] = full
+        else:
+            masked = _train_mask_chart(chart)
+            # 重新打开进行中的训练：揭示到最远一笔交易日（至少到起点）
+            dates = masked.get("dates") or []
+            reveal = int(masked.get("reveal_end") or 0)
+            for t in sess["trades"]:
+                d = t.get("date")
+                if d and d in dates:
+                    reveal = max(reveal, dates.index(d))
+            masked["reveal_end"] = reveal
+            out["chart"] = masked
+    return out
+
+
+def _train_kline_payload(code: str, name: str, start_date: str,
+                         pre_bars: int, forward_days: int,
+                         mas: list) -> tuple[dict, int]:
+    """取训练用 K线，返回 (payload, 全量 df 的 match_idx)。
+
+    payload 只下发起点前 pre_bars 根到末尾；reveal_end 指向起点（盲）。
+    """
+    ref = datetime.strptime(start_date, "%Y-%m-%d")
+    beg = (ref - timedelta(days=max(700, pre_bars * 3))).strftime("%Y%m%d")
+    end_dt = min(datetime.now(),
+                 ref + timedelta(days=max(200, forward_days * 2)))
+    end = end_dt.strftime("%Y%m%d")
+    df = data.fetch_kline(code, beg, end)
+    if df is None or df.empty:
+        raise RuntimeError("无K线数据")
+    df = data.ensure_today_bar(df, code, end)
+    df = data.add_ma(df, windows=tuple(mas))
+    dates = [str(x)[:10] for x in df["date"]]
+    match_idx = -1
+    for i in range(len(dates)):
+        if dates[i] == start_date:
+            match_idx = i
+            break
+    if match_idx < 0:
+        for i in range(len(dates) - 1, -1, -1):
+            if dates[i] <= start_date:
+                match_idx = i
+                break
+    if match_idx < 0:
+        raise RuntimeError("起点日期不在数据范围内")
+    if match_idx < pre_bars:
+        raise RuntimeError("历史K线不足")
+    if len(dates) - 1 - match_idx < forward_days:
+        raise RuntimeError("后续K线不足")
+    start = max(0, match_idx - pre_bars)
+    d = df.iloc[start:].reset_index(drop=True)
+    dates = dates[start:]
+    out = {
+        "code": code,
+        "name": name,
+        "dates": dates,
+        "match_idx": match_idx - start,
+        "reveal_end": match_idx - start,   # 盲：只揭示到起点
+        "reveal_after": 0,
+        "match_date": start_date,
+        "source": str(df.attrs.get("source") or ""),
+        "mas": list(mas),
+        "open": _num_list(d["open"]),
+        "high": _num_list(d["high"]),
+        "low": _num_list(d["low"]),
+        "close": _num_list(d["close"]),
+        "volume": _num_list(d["volume"], 0),
+        "pct": _num_list(d["pct"], 2) if "pct" in d.columns else [],
+        "turnover": _num_list(d["turnover"], 2)
+        if "turnover" in d.columns else [],
+    }
+    for w in mas:
+        out[f"ma{w}"] = _num_list(d[f"ma{w}"])
+    return out, match_idx
+
+
+def _train_pick_sample(pool: dict, date_start: str, date_end: str,
+                       pre_bars: int, forward_days: int,
+                       mas: list) -> dict:
+    """随机选股 + 在日期范围内随机选起点，返回 {stock, start_date, chart}。"""
+    if pool.get("mode") == "custom":
+        codes = [str(c).strip() for c in (pool.get("codes") or [])
+                 if str(c).strip().isdigit() and len(str(c).strip()) == 6]
+        stocks = [{"code": c, "name": data.fetch_names([c]).get(c, c)}
+                  for c in codes]
+    elif pool.get("mode") == "all":
+        stocks = data.filter_universe(data.fetch_all_ashare(),
+                                      pool.get("exclude") or {})
+    else:
+        stocks = data.fetch_stock_list(int(pool.get("n", 300)))
+    if not stocks:
+        raise RuntimeError("股票池为空")
+    import random
+    rng = random.Random()
+    tried = set()
+    for _ in range(TRAIN_PICK_TRIES):
+        avail = [s for s in stocks if s["code"] not in tried]
+        if not avail:
+            break
+        stock = rng.choice(avail)
+        tried.add(stock["code"])
+        try:
+            chart, _mi = _train_kline_payload(
+                stock["code"], stock["name"], date_start, pre_bars,
+                forward_days, mas)
+        except Exception:  # noqa: BLE001
+            continue
+        # 在 [date_start, date_end] 内重新随机一个起点（满足前后都有足够K线）
+        dates = chart["dates"]
+        candidates = [i for i, dt in enumerate(dates)
+                      if date_start <= dt <= date_end
+                      and i >= pre_bars
+                      and len(dates) - 1 - i >= forward_days]
+        if not candidates:
+            continue
+        # 用该股全量数据重算 chart（起点可能不同）：直接在已有 chart 上调整
+        target = rng.choice(candidates)
+        # 重新切片：以 target 为新 match_idx，向前 pre_bars
+        start_i = max(0, target - pre_bars)
+        new_dates = dates[start_i:]
+        off = start_i
+        out = {
+            "code": stock["code"], "name": stock["name"],
+            "dates": new_dates,
+            "match_idx": target - off,
+            "reveal_end": target - off,
+            "reveal_after": 0,
+            "match_date": new_dates[target - off],
+            "source": chart.get("source") or "",
+            "mas": list(mas),
+        }
+        for k in ("open", "high", "low", "close", "volume", "pct", "turnover"):
+            if chart.get(k):
+                out[k] = chart[k][off:]
+        for w in mas:
+            k = f"ma{w}"
+            if chart.get(k):
+                out[k] = chart[k][off:]
+        return {"stock": stock, "chart": out}
+    raise RuntimeError("未能选出满足条件的样本，请扩大日期范围或股票池")
+
+
+def _train_resolve_pool(pool: dict) -> list:
+    if pool.get("mode") == "custom":
+        codes = [str(c).strip() for c in (pool.get("codes") or [])
+                 if str(c).strip().isdigit() and len(str(c).strip()) == 6]
+        names = data.fetch_names(codes)
+        return [{"code": c, "name": names.get(c, c)} for c in codes]
+    if pool.get("mode") == "all":
+        return data.filter_universe(data.fetch_all_ashare(),
+                                    pool.get("exclude") or {})
+    return data.fetch_stock_list(int(pool.get("n", 300)))
+
 
 
 def _load_plans_file() -> dict:
@@ -1424,6 +1752,10 @@ class Handler(BaseHTTPRequestHandler):
                                "folders": _read_fav_data()[0]})
         if path == "/api/plans":
             return self._plans_get(q)
+        if path == "/api/train/sessions":
+            return self._train_list()
+        if path == "/api/train/session":
+            return self._train_detail(q)
         if path == "/api/settings":
             return self._json({"ai": _ai_conf(),
                                "appearance": _appearance(),
@@ -1546,6 +1878,14 @@ class Handler(BaseHTTPRequestHandler):
             return self._grade_folder_save(body)
         if path == "/api/ratings":
             return self._rating_save(body)
+        if path == "/api/train/start":
+            return self._train_start(body)
+        if path == "/api/train/trade":
+            return self._train_trade(body)
+        if path == "/api/train/end":
+            return self._train_end(body)
+        if path == "/api/train/delete":
+            return self._train_delete(body)
         if path == "/api/favorites/add":
             return self._fav_add(body)
         if path == "/api/favorites/add_bulk":
@@ -1935,6 +2275,171 @@ class Handler(BaseHTTPRequestHandler):
             ratings.pop(uid, None)
         _write_ratings(ratings)
         return self._json({"ok": True, "ratings": ratings})
+
+    # ---- 双盲训练 ----
+    def _train_list(self):
+        with _train_lock:
+            raw = _read_train_raw()
+        sessions = sorted(raw.get("sessions") or [],
+                          key=lambda s: s.get("created") or 0, reverse=True)
+        return self._json({
+            "sessions": [_train_summary(s) for s in sessions],
+            "base_default": TRAIN_BASE_DEFAULT,
+            "pre_bars_default": TRAIN_PRE_BARS_DEFAULT,
+            "forward_default": TRAIN_FWD_BARS_DEFAULT,
+        })
+
+    def _train_detail(self, q: dict):
+        sid = (q.get("id") or [""])[0].strip()
+        if not sid:
+            return self._err(400, "缺少会话ID")
+        with _train_lock:
+            raw = _read_train_raw()
+        for s in raw.get("sessions") or []:
+            if s.get("id") == sid:
+                return self._json(_train_session_public(s, include_chart=True))
+        return self._err(404, "训练记录不存在")
+
+    def _train_start(self, body: dict):
+        pool = body.get("pool") if isinstance(body.get("pool"), dict) else {}
+        date_start = str(body.get("date_start") or "").strip()
+        date_end = str(body.get("date_end") or "").strip()
+        if not date_start or not date_end:
+            return self._err(400, "请选择起点日期范围")
+        if date_end < date_start:
+            return self._err(400, "结束日期不能早于开始日期")
+        try:
+            pre_bars = int(body.get("pre_bars") or TRAIN_PRE_BARS_DEFAULT)
+        except (TypeError, ValueError):
+            pre_bars = TRAIN_PRE_BARS_DEFAULT
+        pre_bars = max(10, min(400, pre_bars))
+        try:
+            forward_days = int(body.get("forward_days")
+                               or TRAIN_FWD_BARS_DEFAULT)
+        except (TypeError, ValueError):
+            forward_days = TRAIN_FWD_BARS_DEFAULT
+        forward_days = max(20, min(600, forward_days))
+        try:
+            base = float(body.get("base") or TRAIN_BASE_DEFAULT)
+        except (TypeError, ValueError):
+            base = TRAIN_BASE_DEFAULT
+        base = max(1000.0, base)
+        mas = _appearance()["ma_periods"]
+        try:
+            sample = _train_pick_sample(pool, date_start, date_end,
+                                        pre_bars, forward_days, mas)
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"选取样本失败：{e}")
+        chart = sample["chart"]
+        stock = sample["stock"]
+        with _train_lock:
+            raw = _read_train_raw()
+            sid = _train_new_id(raw)
+            session = {
+                "id": sid,
+                "created": time.time(),
+                "code": stock["code"],
+                "name": stock["name"],
+                "start_date": chart["match_date"],
+                "pre_bars": pre_bars,
+                "forward_days": forward_days,
+                "base": base,
+                "status": "active",
+                "trades": [],
+                "chart": chart,
+            }
+            raw["sessions"].append(session)
+            if len(raw["sessions"]) > TRAIN_MAX_SESSIONS:
+                raw["sessions"] = raw["sessions"][-TRAIN_MAX_SESSIONS:]
+            _write_train_raw(raw)
+        return self._json(_train_session_public(session, include_chart=True))
+
+    def _train_trade(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        action = str(body.get("action") or "").strip().lower()
+        date = str(body.get("date") or "").strip()
+        if not sid or action not in ("buy", "sell") or not date:
+            return self._err(400, "参数错误")
+        with _train_lock:
+            raw = _read_train_raw()
+            session = None
+            for s in raw.get("sessions") or []:
+                if s.get("id") == sid:
+                    session = s
+                    break
+            if session is None:
+                return self._err(404, "训练记录不存在")
+            if session.get("status") == "ended":
+                return self._err(400, "该训练已结束")
+            chart = session.get("chart") or {}
+            dates = chart.get("dates") or []
+            if date not in dates:
+                return self._err(400, "日期不在图表范围内")
+            date_idx = dates.index(date)
+            # 客户端“下一日”本地推进揭示；上报当前揭示进度，服务端持久化
+            stored_reveal = int(chart.get("reveal_end") or 0)
+            try:
+                client_reveal = int(body.get("reveal_end"))
+            except (TypeError, ValueError):
+                client_reveal = None
+            reveal_end = (max(stored_reveal, client_reveal)
+                          if client_reveal is not None else stored_reveal)
+            reveal_end = min(reveal_end, len(dates) - 1)
+            if date_idx > reveal_end:
+                return self._err(400, "该日尚未揭示")
+            chart["reveal_end"] = reveal_end
+            price = _train_close_price(chart, date)
+            if price is None or price <= 0:
+                return self._err(400, "取不到当日收盘价")
+            # 校验动作与持仓一致（满仓进出）
+            trades = session.get("trades") or []
+            holding = False
+            for t in trades:
+                if t.get("action") == "buy":
+                    holding = True
+                elif t.get("action") == "sell":
+                    holding = False
+            if action == "buy" and holding:
+                return self._err(400, "已持仓，请先卖出")
+            if action == "sell" and not holding:
+                return self._err(400, "当前空仓，无法卖出")
+            tid = f"{sid}-{action.upper()}{len([t for t in trades if t.get('action') == action]) + 1:02d}"
+            trades.append({"id": tid, "action": action, "date": date,
+                           "price": price, "ts": time.time()})
+            session["trades"] = trades
+            _write_train_raw(raw)
+            return self._json(_train_session_public(session, include_chart=False))
+
+    def _train_end(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        if not sid:
+            return self._err(400, "缺少会话ID")
+        with _train_lock:
+            raw = _read_train_raw()
+            session = None
+            for s in raw.get("sessions") or []:
+                if s.get("id") == sid:
+                    session = s
+                    break
+            if session is None:
+                return self._err(404, "训练记录不存在")
+            session["status"] = "ended"
+            _write_train_raw(raw)
+            return self._json(_train_session_public(session, include_chart=True))
+
+    def _train_delete(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        if not sid:
+            return self._err(400, "缺少会话ID")
+        with _train_lock:
+            raw = _read_train_raw()
+            before = len(raw.get("sessions") or [])
+            raw["sessions"] = [s for s in (raw.get("sessions") or [])
+                               if s.get("id") != sid]
+            if len(raw["sessions"]) == before:
+                return self._err(404, "训练记录不存在")
+            _write_train_raw(raw)
+        return self._json({"ok": True})
 
     def _fav_add(self, body: dict):
         code = str(body.get("code") or "").strip()

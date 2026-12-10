@@ -65,6 +65,14 @@
     },
     landscape: false,
     klineCache: new Map(),
+    train: {
+      active: false,        // 当前图表是否处于训练模式
+      session: null,        // 当前训练会话（含 stats/trades）
+      chart: null,          // 当前训练图表数据（脱敏，含 close 数组）
+      holding: false,
+      history: [],
+      meta: {},
+    },
   };
   const KLINE_CACHE_MAX = 30;
   const MAX_RENDER_ROWS = 600;   // 列表单次最多渲染行数，防止结果/收藏过多时重建 DOM 卡顿
@@ -1458,6 +1466,324 @@
     }
   }
 
+  // ---------------- 双盲训练 ----------------
+  function trainReadPool() {
+    if ($("trainPoolSel").value === "custom") {
+      const codes = ($("trainCodes").value || "")
+        .replace(/，/g, ",").split(",").map((s) => s.trim())
+        .filter((s) => /^\d{6}$/.test(s));
+      return { mode: "custom", codes };
+    }
+    const excl = {};
+    ["st", "star", "chinext", "bse"].forEach((k) => {
+      excl[k] = $("trainExcl_" + k).checked;
+    });
+    return { mode: "all", exclude: excl };
+  }
+
+  function trainCloseOf(chart, date) {
+    const i = chart.dates.indexOf(date);
+    if (i < 0) return null;
+    const c = chart.close[i];
+    return c == null || isNaN(c) ? null : +c;
+  }
+
+  // 与后端 _train_stats 一致，未平仓按当前揭示日收盘价估值
+  function trainComputeStats(chart, trades, base, currentIdx) {
+    const close = chart.close || [];
+    let cash = +base, shares = 0, openPos = null;
+    const closed = [];
+    const sorted = (trades || []).slice().sort((a, b) =>
+      (a.date || "").localeCompare(b.date || "") || (a.ts || 0) - (b.ts || 0));
+    for (const t of sorted) {
+      let price = t.price;
+      if (price == null || isNaN(price)) price = trainCloseOf(chart, t.date);
+      if (!price || price <= 0) continue;
+      if (t.action === "buy") {
+        if (shares <= 0 && cash > 0) {
+          shares = cash / price;
+          openPos = { date: t.date, price, cost: cash, id: t.id };
+          cash = 0;
+        }
+      } else if (t.action === "sell") {
+        if (shares > 0) {
+          const proceeds = shares * price;
+          if (openPos) {
+            const pnl = proceeds - openPos.cost;
+            const ret = openPos.cost ? pnl / openPos.cost : 0;
+            closed.push({ buy_id: openPos.id, buy_date: openPos.date,
+              sell_date: t.date, buy_price: openPos.price, sell_price: price,
+              pnl, ret, win: pnl > 0 });
+          }
+          cash = proceeds; shares = 0; openPos = null;
+        }
+      }
+    }
+    let lastClose = null;
+    if (currentIdx != null && currentIdx >= 0 && currentIdx < close.length) lastClose = close[currentIdx];
+    else if (close.length) lastClose = close[close.length - 1];
+    const equity = shares > 0 && lastClose != null ? cash + shares * lastClose : cash;
+    const profit = equity - base;
+    const retTotal = base ? profit / base : 0;
+    const wins = closed.filter((c) => c.win).length;
+    return {
+      base: +base, equity: Math.round(equity * 100) / 100,
+      profit: Math.round(profit * 100) / 100,
+      return: Math.round(retTotal * 1000) / 10,
+      holding: shares > 0,
+      open_position: openPos ? { id: openPos.id, date: openPos.date, price: openPos.price } : null,
+      trades: sorted.length, closed: closed.length, wins,
+      winrate: closed.length ? Math.round(wins / closed.length * 1000) / 10 : 0,
+      rounds: closed,
+    };
+  }
+
+  function trainFmtMoney(v) {
+    const n = Math.abs(v);
+    let s;
+    if (n >= 1e8) s = (v / 1e8).toFixed(2) + "亿";
+    else if (n >= 1e4) s = (v / 1e4).toFixed(2) + "万";
+    else s = (v | 0).toString();
+    return (v >= 0 ? "+" : "") + s;
+  }
+  function trainFmtPct(v) { return (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; }
+
+  function trainRecomputeLive() {
+    if (!S.train.active || !S.train.session || !S.train.chart) return;
+    const st = S.chart && S.chart.state();
+    const idx = st && !st.intraday ? st.revealEnd : null;
+    const s = trainComputeStats(S.train.chart, S.train.session.trades || [],
+      S.train.session.base, idx);
+    S.train.holding = s.holding;
+    const buyBtn = $("trainBuy"), sellBtn = $("trainSell");
+    if (buyBtn) buyBtn.disabled = s.holding;
+    if (sellBtn) sellBtn.disabled = !s.holding;
+    const hud = $("trainHud");
+    hud.className = "train-hud " + (s.profit >= 0 ? "pos" : "neg");
+    const pos = s.open_position;
+    hud.innerHTML =
+      `<span class="thu-ret">${trainFmtPct(s.return)}</span>` +
+      `<span class="thu-pnl">${trainFmtMoney(s.profit)}</span>` +
+      `<span class="thu-st">已平${s.closed}笔·胜率${s.winrate.toFixed(1)}%</span>` +
+      (pos ? `<span class="thu-pos">建仓 ${pos.date} @${pos.price}</span>` : `<span class="thu-pos">空仓</span>`);
+    hud.classList.remove("hidden");
+    $("trainStatsCard").classList.remove("hidden");
+    const winRate = s.closed ? s.winrate.toFixed(1) + "%" : "—";
+    $("trainStats").innerHTML =
+      `<div class="ts-cell"><b>${trainFmtPct(s.return)}</b><span>收益率</span></div>` +
+      `<div class="ts-cell"><b>${trainFmtMoney(s.profit)}</b><span>收益额</span></div>` +
+      `<div class="ts-cell"><b>${winRate}</b><span>建仓胜率</span></div>` +
+      `<div class="ts-cell"><b>${s.closed}</b><span>已平仓</span></div>` +
+      `<div class="ts-cell"><b>${s.holding ? "持仓中" : "空仓"}</b><span>当前状态</span></div>` +
+      `<div class="ts-cell"><b>${s.trades}</b><span>操作次数</span></div>`;
+  }
+
+  async function loadTrainHistory() {
+    if (!$("trainDateStart").value) {
+      const t = S.meta && S.meta.today ? new Date(S.meta.today + "T00:00:00") : new Date();
+      $("trainDateEnd").value = t.getFullYear() + "-" + String(t.getMonth() + 1).padStart(2, "0") +
+        "-" + String(t.getDate()).padStart(2, "0");
+      $("trainDateStart").value = (t.getFullYear() - 3) + "-01-01";
+    }
+    try {
+      const resp = await api("/api/train/sessions");
+      S.train.history = resp.sessions || [];
+      if (!$("trainPreBars").value) $("trainPreBars").value = resp.pre_bars_default || 60;
+      if (!$("trainBase").value) $("trainBase").value = resp.base_default || 100000;
+      renderTrainHistory();
+      $("trainStatus").textContent = "";
+    } catch (e) {
+      if (!(e instanceof AuthError)) $("trainStatus").textContent = "加载失败：" + e.message;
+    }
+  }
+
+  function renderTrainHistory() {
+    const list = $("trainHistory");
+    const items = S.train.history || [];
+    $("trainHistCount").textContent = items.length;
+    if (!items.length) {
+      list.innerHTML = '<div class="row"><div class="muted">还没有训练记录，配置好参数后点"开始训练"。</div></div>';
+      return;
+    }
+    list.innerHTML = items.map((s) => {
+      const ended = s.status === "ended";
+      const name = ended ? (s.name || s.code || "—") : "未揭晓";
+      const code = ended ? (s.code || "") : "";
+      const rc = (s.return || 0) >= 0 ? "pos" : "neg";
+      const badge = ended ? '<span class="badge over">已结束</span>' : '<span class="badge">进行中</span>';
+      return `<div class="row" data-sid="${s.id}">
+        <div class="row-title">
+          <span class="rc">${name}</span>
+          ${code ? `<span class="rc-code">${code}</span>` : ""}
+          ${badge}
+        </div>
+        <div class="row-sub">
+          <span>${s.id}</span><span>· 起点 ${s.start_date}</span>
+          <span>· 胜率 ${(s.winrate || 0).toFixed(1)}%</span>
+        </div>
+        <div class="row-end">
+          <span class="${rc}">${trainFmtPct(s.return || 0)}</span>
+          <span class="muted small">${trainFmtMoney(s.profit || 0)}</span>
+        </div>
+        <span class="row-del" data-del="${s.id}">删</span>
+      </div>`;
+    }).join("");
+  }
+
+  async function startTraining() {
+    const dateStart = $("trainDateStart").value.trim();
+    const dateEnd = $("trainDateEnd").value.trim();
+    if (!dateStart || !dateEnd) { toast("请选择起点日期范围"); return; }
+    if (dateEnd < dateStart) { toast("结束日期不能早于开始日期"); return; }
+    $("btnTrainStart").disabled = true;
+    $("trainStatus").textContent = "正在抽取样本…";
+    try {
+      const resp = await api("/api/train/start", {
+        method: "POST",
+        body: JSON.stringify({
+          pool: trainReadPool(),
+          date_start: dateStart, date_end: dateEnd,
+          pre_bars: +$("trainPreBars").value || 60,
+          base: +$("trainBase").value || 100000,
+        }),
+      });
+      openTrainChart(resp);
+      await loadTrainHistory();
+    } catch (e) {
+      $("trainStatus").textContent = e.message || "开始失败";
+      if (!(e instanceof AuthError)) toast(e.message || "开始训练失败");
+    } finally {
+      $("btnTrainStart").disabled = false;
+    }
+  }
+
+  function openTrainChart(resp) {
+    const sess = resp.session;
+    const chart = resp.chart;
+    S.train.active = true;
+    S.train.session = sess;
+    S.train.chart = chart;
+    S.train.holding = false;
+    S.current = { code: "", name: "双盲训练", date: chart.match_date, source: "train" };
+    S.chartMode = "day";
+    $("chartName").textContent = "双盲训练";
+    $("chartCode").textContent = `${sess.id} · 起点 ${chart.match_date}`;
+    $("chartSheet").classList.remove("hidden");
+    $("ohlcBar").textContent = "仅显示已揭示K线；点下一日逐步揭示";
+    $("revealInfo").textContent = "";
+    $("chartLandscape").textContent = "横屏";
+    if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
+    S.chart.setOptions(chartOptions());
+    S.chart.setData(chart);
+    renderLegend(chart.mas);
+    document.getElementById("ratingBar")?.classList.add("hidden");
+    document.getElementById("chartModes")?.classList.add("hidden");
+    requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
+    updateRevealInfo();
+  }
+
+  function trainNext() {
+    if (!S.train.active || !S.chart) return;
+    S.chart.nextDay();
+    updateRevealInfo();
+  }
+  function trainBuy() { trainTrade("buy"); }
+  function trainSell() { trainTrade("sell"); }
+  async function trainTrade(action) {
+    if (!S.train.active || !S.train.session || !S.chart) return;
+    const st = S.chart.state();
+    if (!st || st.intraday) return;
+    const btn = action === "buy" ? $("trainBuy") : $("trainSell");
+    if (btn) btn.disabled = true;
+    try {
+      const resp = await api("/api/train/trade", {
+        method: "POST",
+        body: JSON.stringify({ session_id: S.train.session.id, action, date: st.date, reveal_end: st.revealEnd }),
+      });
+      S.train.session = resp.session;
+      trainRecomputeLive();
+      await loadTrainHistory();
+      toast(action === "buy" ? `已建仓 @ ${st.date}` : `已平仓 @ ${st.date}`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "操作失败");
+    } finally {
+      if (btn) btn.disabled = false;
+      trainRecomputeLive();
+    }
+  }
+
+  async function trainEnd() {
+    if (!S.train.session) return;
+    try {
+      const resp = await api("/api/train/end", {
+        method: "POST", body: JSON.stringify({ session_id: S.train.session.id }),
+      });
+      const sess = resp.session;
+      S.train.session = sess;
+      S.train.active = false;
+      S.current = { code: sess.code || "", name: sess.name || sess.id,
+        date: sess.start_date, source: "train" };
+      $("chartName").textContent = sess.name || "双盲训练";
+      $("chartCode").textContent = `${sess.code || ""} · 起点 ${sess.start_date}`;
+      if (resp.chart && S.chart) {
+        S.chart.setData(resp.chart);
+        renderLegend(resp.chart.mas);
+      }
+      $("trainBar").classList.add("hidden");
+      $("trainHud").classList.add("hidden");
+      $("chartActions").classList.remove("hidden");
+      document.getElementById("chartModes")?.classList.remove("hidden");
+      updateRevealInfo();
+      await loadTrainHistory();
+      const s = sess.stats || {};
+      toast(`训练结束：收益率 ${(s.return || 0).toFixed(2)}%，收益额 ${trainFmtMoney(s.profit || 0)}`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "结束失败");
+    }
+  }
+
+  async function openTrainHistoryView(id) {
+    try {
+      const resp = await api("/api/train/session?id=" + encodeURIComponent(id));
+      const sess = resp.session;
+      const chart = resp.chart;
+      S.train.active = false;
+      S.train.session = sess;
+      S.current = { code: sess.code || "", name: sess.name || sess.id,
+        date: sess.start_date, source: "train" };
+      S.chartMode = "day";
+      $("chartName").textContent = sess.name || sess.id;
+      $("chartCode").textContent = `${sess.code || ""} · 起点 ${sess.start_date}`;
+      $("chartSheet").classList.remove("hidden");
+      $("ohlcBar").textContent = "训练历史回放";
+      $("revealInfo").textContent = "";
+      $("chartLandscape").textContent = "横屏";
+      if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
+      S.chart.setOptions(chartOptions());
+      S.chart.setData(chart);
+      renderLegend(chart.mas);
+      document.getElementById("chartModes")?.classList.remove("hidden");
+      $("trainBar").classList.add("hidden");
+      $("trainHud").classList.add("hidden");
+      requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
+      updateRevealInfo();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "加载失败");
+    }
+  }
+
+  async function deleteTrainSession(id) {
+    try {
+      await api("/api/train/delete", {
+        method: "POST", body: JSON.stringify({ session_id: id }),
+      });
+      await loadTrainHistory();
+      toast("已删除");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "删除失败");
+    }
+  }
+
   function openChart(item) {
     S.current = item;
     $("chartName").textContent = item.name || item.code;
@@ -1487,6 +1813,12 @@
     }
     $("chartSheet").classList.add("hidden");
     S.current = null;
+    if (S.train.active) {
+      S.train.active = false;
+      $("trainBar").classList.add("hidden");
+      $("trainHud").classList.add("hidden");
+      document.getElementById("chartModes")?.classList.remove("hidden");
+    }
     renderFavList();
     renderResults();
   }
@@ -1693,6 +2025,19 @@
     if (!S.chart) return;
     const st = S.chart.state();
     if (!st) return;
+    if (S.train.active) {
+      $("chartActions").classList.add("hidden");
+      $("trainBar").classList.remove("hidden");
+      $("revealInfo").textContent =
+        `训练 · 起点 ${st.matchDate} · 已揭示到 ${st.date} · ` +
+        `第 ${st.revealEnd - st.matchIdx} / ${st.last - st.matchIdx} 日`;
+      const tn = $("trainNext");
+      if (tn) tn.disabled = st.revealEnd >= st.last;
+      trainRecomputeLive();
+      return;
+    }
+    $("trainBar").classList.add("hidden");
+    $("trainHud").classList.add("hidden");
     if (st.intraday) {
       const name = st.mode === "trend" ? "分时" : (st.mode === "min1" ? "1分钟" : "5分钟");
       $("revealInfo").textContent = `${name} · 共 ${st.count} 根 · 右缘 ${st.date}` +
@@ -2396,7 +2741,7 @@
 
   // ---------------- 视图切换 ----------------
   function switchTab(which) {
-    const tabs = ["screen", "fav", "stats", "settings"];
+    const tabs = ["screen", "fav", "train", "stats", "settings"];
     tabs.forEach((t) => {
       const view = $("view" + t.charAt(0).toUpperCase() + t.slice(1));
       if (view) view.classList.toggle("hidden", t !== which);
@@ -2404,6 +2749,7 @@
       if (btn) btn.classList.toggle("on", t === which);
     });
     if (which === "fav") loadFavorites().catch(() => {});
+    if (which === "train") loadTrainHistory().catch(() => {});
     if (which === "stats") refreshStatsSources().catch(() => {});
     if (which === "settings") {
       fillAiForm((S.meta && S.meta.ai) || {});
@@ -2415,7 +2761,7 @@
   // ---------------- 绑定 ----------------
   function bind() {
     // 先绑导航，保证后续任何绑定异常都不会让底部标签失效
-    [["tabScreen", "screen"], ["tabFav", "fav"],
+    [["tabScreen", "screen"], ["tabFav", "fav"], ["tabTrain", "train"],
      ["tabStats", "stats"], ["tabSettings", "settings"]].forEach(([id, name]) => {
       $(id)?.addEventListener("click", () => switchTab(name));
     });
@@ -2457,6 +2803,31 @@
       $("exclBox").classList.toggle("hidden", custom);
       $("codesInput").classList.toggle("hidden", !custom);
     });
+
+    // ---- 双盲训练 ----
+    $("trainPoolSel").addEventListener("change", () => {
+      const custom = $("trainPoolSel").value === "custom";
+      $("trainExclBox").classList.toggle("hidden", custom);
+      $("trainCodes").classList.toggle("hidden", !custom);
+    });
+    ["trainDateStart", "trainDateEnd"].forEach((id) => {
+      const el = $(id);
+      el.addEventListener("click", () => openDatePicker(el));
+      el.addEventListener("focus", () => openDatePicker(el));
+    });
+    $("btnTrainStart").addEventListener("click", startTraining);
+    $("btnTrainRefresh").addEventListener("click", () => loadTrainHistory().catch(() => {}));
+    $("btnTrainEnd").addEventListener("click", trainEnd);
+    $("trainBuy").addEventListener("click", trainBuy);
+    $("trainSell").addEventListener("click", trainSell);
+    $("trainNext").addEventListener("click", trainNext);
+    $("trainHistory").addEventListener("click", (e) => {
+      const del = e.target.closest("[data-del]");
+      if (del) { deleteTrainSession(del.dataset.del); return; }
+      const row = e.target.closest(".row[data-sid]");
+      if (row) openTrainHistoryView(row.dataset.sid);
+    });
+
     $("presetSel").addEventListener("change", onPresetSelected);
     $("btnAiFold").addEventListener("click", () => {
       const body = $("aiBody");

@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261207j">
+<link rel="stylesheet" href="/static/style.css?v=20261210a">
 </head>
 <body class="theme-dark density-normal">
 
@@ -162,6 +162,55 @@
         <button id="btnFavMove">移动到</button>
         <button id="btnFavDel" class="danger">删除所选</button>
       </div>
+    </section>
+
+    <!-- 双盲训练 -->
+    <section id="viewTrain" class="view hidden">
+      <div class="card">
+        <div class="card-head"><span>训练配置</span></div>
+        <div class="field-row">
+          <label>选股范围</label>
+          <select id="trainPoolSel">
+            <option value="all">全部A股</option>
+            <option value="custom">自定义代码</option>
+          </select>
+        </div>
+        <div id="trainExclBox" class="chips">
+          <label class="chip"><input type="checkbox" id="trainExcl_st" checked>剔除ST</label>
+          <label class="chip"><input type="checkbox" id="trainExcl_star" checked>剔除科创板</label>
+          <label class="chip"><input type="checkbox" id="trainExcl_chinext" checked>剔除创业板</label>
+          <label class="chip"><input type="checkbox" id="trainExcl_bse" checked>剔除北证</label>
+        </div>
+        <input id="trainCodes" class="hidden" placeholder="600000,000001,300750">
+        <div class="field-row">
+          <label>起点日期</label>
+        </div>
+        <div class="date-row">
+          <input type="text" id="trainDateStart" class="date-input" readonly inputmode="none" placeholder="起">
+          <span class="to">至</span>
+          <input type="text" id="trainDateEnd" class="date-input" readonly inputmode="none" placeholder="止">
+        </div>
+        <div class="hint">在该日期范围内随机选一个交易日作为起点；不显示股票名称和未来K线。</div>
+        <div class="row2">
+          <div class="field-row"><label>预显K线</label><input id="trainPreBars" type="number" min="10" max="400" value="60"></div>
+          <div class="field-row"><label>模拟本金</label><input id="trainBase" type="number" min="1000" value="100000"></div>
+        </div>
+        <button id="btnTrainStart" class="primary wide">开始训练</button>
+        <div id="trainStatus" class="status muted"></div>
+      </div>
+
+      <div id="trainStatsCard" class="card hidden">
+        <div class="card-head"><span>本次战绩</span>
+          <button id="btnTrainEnd" class="link">结束并揭晓</button>
+        </div>
+        <div id="trainStats" class="train-stats"></div>
+      </div>
+
+      <div class="list-head">
+        <span>训练历史 <b id="trainHistCount">0</b></span>
+        <button id="btnTrainRefresh" class="link">刷新</button>
+      </div>
+      <div id="trainHistory" class="list"></div>
     </section>
 
     <!-- AI 统计 -->
@@ -330,6 +379,7 @@
   <nav class="tabbar">
     <button id="tabScreen" class="on">筛选</button>
     <button id="tabFav">收藏</button>
+    <button id="tabTrain">训练</button>
     <button id="tabStats">统计</button>
     <button id="tabSettings">设置</button>
   </nav>
@@ -373,6 +423,16 @@
     <button data-act="prevstock">上一条</button>
     <button data-act="nextstock">下一条</button>
   </div>
+  <div class="train-bar hidden" id="trainBar">
+    <div class="train-bar-left">
+      <button id="trainBuy" class="primary" type="button">买入</button>
+      <button id="trainSell" class="danger-text" type="button" disabled>卖出</button>
+    </div>
+    <div class="train-bar-right">
+      <button id="trainNext" type="button">下一日</button>
+    </div>
+  </div>
+  <div id="trainHud" class="train-hud hidden"></div>
   <div id="revealInfo" class="status muted"></div>
   <div id="chartConfirm" class="chart-confirm hidden">
     <div class="chart-confirm-card">
@@ -438,7 +498,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261207j"></script>
-<script src="/static/app.js?v=20261207j"></script>
+<script src="/static/chart.js?v=20261210a"></script>
+<script src="/static/app.js?v=20261210a"></script>
 </body>
 </html>
