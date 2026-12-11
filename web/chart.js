@@ -42,6 +42,10 @@
       this.revealEnd = 0;
       this.matchIdx = 0;
       this.selected = -1;
+      this.markers = [];
+      this.levels = null;
+      this._dragLevel = null;
+      this._scale = null;
       this.pointers = new Map();
       this.dragX = 0;
       this.dragMoved = 0;
@@ -125,6 +129,53 @@
     setMarkers(list) {
       this.markers = list || [];
       this.draw();
+    }
+
+    // 止盈止损线：{buy, take, stop, editable, onChange}
+    setLevels(lv) {
+      this.levels = lv || null;
+      this._dragLevel = null;
+      this.draw();
+    }
+
+    _levelY(price) {
+      const sc = this._scale;
+      if (!sc || price == null) return null;
+      return sc.padT + (sc.hi - price) / (sc.hi - sc.lo) * sc.priceH;
+    }
+
+    _levelHit(clientY) {
+      if (!this.levels || !this._scale) return null;
+      const y = clientY - this.canvas.getBoundingClientRect().top;
+      const ty = this._levelY(this.levels.take);
+      const sy = this._levelY(this.levels.stop);
+      const dt = ty == null ? 1e9 : Math.abs(y - ty);
+      const ds = sy == null ? 1e9 : Math.abs(y - sy);
+      if (dt <= 28 && dt <= ds) return "take";
+      if (ds <= 28) return "stop";
+      return null;
+    }
+
+    _priceAt(clientY) {
+      const sc = this._scale;
+      if (!sc) return null;
+      const rect = this.canvas.getBoundingClientRect();
+      const y = Math.max(sc.padT, Math.min(sc.padT + sc.priceH, clientY - rect.top));
+      return sc.hi - (y - sc.padT) / sc.priceH * (sc.hi - sc.lo);
+    }
+
+    _setLevelValue(which, price) {
+      const lv = this.levels;
+      if (!lv) return;
+      const buy = +lv.buy || 0;
+      if (which === "take") {
+        lv.take = Math.max(buy > 0 ? buy * 1.005 : 0.01, price);
+      } else {
+        lv.stop = Math.min(buy > 0 ? buy * 0.995 : price, price);
+        lv.stop = Math.max(0.01, lv.stop);
+      }
+      this.draw();
+      if (lv.onChange) lv.onChange(lv);
     }
 
     nextDay() {
@@ -215,6 +266,14 @@
     _bind() {
       const c = this.canvas;
       c.addEventListener("pointerdown", (e) => {
+        if (this.levels && this.levels.editable) {
+          const which = this._levelHit(e.clientY);
+          if (which) {
+            this._dragLevel = which;
+            try { c.setPointerCapture(e.pointerId); } catch (err) { /* 忽略 */ }
+            return;
+          }
+        }
         c.setPointerCapture(e.pointerId);
         this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
         if (this.pointers.size === 1) {
@@ -226,6 +285,11 @@
         }
       });
       c.addEventListener("pointermove", (e) => {
+        if (this._dragLevel) {
+          const p = this._priceAt(e.clientY);
+          if (p != null) this._setLevelValue(this._dragLevel, p);
+          return;
+        }
         if (!this.pointers.has(e.pointerId)) return;
         const prev = this.pointers.get(e.pointerId);
         this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
@@ -248,6 +312,11 @@
         }
       });
       const end = (e) => {
+        if (this._dragLevel) {
+          this._dragLevel = null;
+          if (this.levels && this.levels.onChange) this.levels.onChange(this.levels);
+          return;
+        }
         if (!this.pointers.has(e.pointerId)) return;
         const wasSingle = this.pointers.size === 1;
         this.pointers.delete(e.pointerId);
@@ -256,6 +325,7 @@
       };
       c.addEventListener("pointerup", end);
       c.addEventListener("pointercancel", (e) => {
+        this._dragLevel = null;
         this.pointers.delete(e.pointerId);
         this.pinchDist = 0;
       });
@@ -373,9 +443,15 @@
         hi = (d.close[i1] || 0) * 1.02 + 1;
         lo = (d.close[i1] || 0) * 0.98 - 1;
       }
+      // 有止盈止损线时把两条线纳入可视范围，避免默认价位跑到画布外
+      if (this.levels) {
+        if (this.levels.take != null) hi = Math.max(hi, this.levels.take);
+        if (this.levels.stop != null) lo = Math.min(lo, this.levels.stop);
+      }
       const padY = (hi - lo) * 0.06;
       hi += padY;
       lo -= padY;
+      this._scale = { hi, lo, padT, priceH };
 
       const x = (i) => padL + (i - this.left + 0.5) * step;
       const y = (p) => padT + (hi - p) / (hi - lo) * priceH;
@@ -582,6 +658,48 @@
           ctx.fillStyle = color;
           ctx.fillText(buy ? "买" : "卖", mx, buy ? tipY + 20 : tipY - 20);
         }
+      }
+
+      // 止盈/止损线：可拖动（编辑态加粗并显示手柄）
+      if (this.levels) {
+        const lv = this.levels;
+        const drawLevel = (price, color, label) => {
+          if (price == null) return;
+          const py = y(price);
+          if (py < padT - 4 || py > padT + priceH + 4) return;
+          ctx.save();
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = color;
+          ctx.lineWidth = lv.editable ? 1.6 : 1.2;
+          ctx.beginPath();
+          ctx.moveTo(padL, py + 0.5);
+          ctx.lineTo(padL + plotW, py + 0.5);
+          ctx.stroke();
+          ctx.restore();
+          ctx.font = "10px -apple-system, sans-serif";
+          const tw = ctx.measureText(label).width + 10;
+          const bx = padL + plotW - tw - 2;
+          ctx.globalAlpha = lv.editable ? 0.95 : 0.8;
+          ctx.fillStyle = color;
+          ctx.fillRect(bx, py - 8, tw, 16);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = "#fff";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, bx + tw / 2, py);
+          if (lv.editable) {
+            // 右侧拖动手柄
+            ctx.beginPath();
+            ctx.arc(padL + plotW - 6, py, 6, 0, Math.PI * 2);
+            ctx.fillStyle = color;
+            ctx.fill();
+            ctx.strokeStyle = "#fff";
+            ctx.lineWidth = 1.5;
+            ctx.stroke();
+          }
+        };
+        drawLevel(lv.take, this.opts.up, `止盈 ${fmtPrice(lv.take)}`);
+        drawLevel(lv.stop, this.opts.down, `止损 ${fmtPrice(lv.stop)}`);
       }
 
       if (this.selected >= i0 && this.selected <= i1) {

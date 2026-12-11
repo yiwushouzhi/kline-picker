@@ -430,6 +430,13 @@ textarea {
 .train-bar button:active { background: var(--panel-2); }
 .train-bar button.primary:active { opacity: .85; }
 .train-bar button:disabled { opacity: .35; }
+.level-hint { font-size: 11.5px; color: var(--muted); }
+button.hit,
+.train-bar button.hit {
+  transform: scale(.94);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 14px rgba(226, 87, 95, .75);
+  transition: none;
+}
 
 .train-hud {
   flex: none;
