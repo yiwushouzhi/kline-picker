@@ -1280,6 +1280,7 @@
   }
 
   function openNextFromList() {
+    if (S.train.round) { openTrainRoundNav(1); return; }
     if (!S.current) return;
     const list = currentSourceEntries();
     const pos = currentPos(list);
@@ -1290,6 +1291,7 @@
   }
 
   function openPrevFromList() {
+    if (S.train.round) { openTrainRoundNav(-1); return; }
     if (!S.current) return;
     const list = currentSourceEntries();
     const pos = currentPos(list);
@@ -2030,6 +2032,7 @@
       if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
       S.chart.setOptions(chartOptions());
       S.chart.setData(chart);
+      S.chart.setLevels(null);
       renderLegend(chart.mas);
       document.getElementById("ratingBar")?.classList.add("hidden");
       document.getElementById("chartModes")?.classList.remove("hidden");
@@ -2044,6 +2047,7 @@
   }
 
   function openChart(item) {
+    S.train.round = null;
     S.current = item;
     $("chartName").textContent = item.name || item.code;
     $("chartCode").textContent = `${item.code} · ${item.date}`;
@@ -2095,6 +2099,7 @@
     }
     $("chartSheet").classList.add("hidden");
     S.current = null;
+    S.train.round = null;
     $("trainResult").classList.add("hidden");
     $("levelBar").classList.add("hidden");
     S.train.needLevels = false;
@@ -2352,8 +2357,26 @@
     if (next) next.disabled = st.revealEnd >= st.last;
     const prevStock = document.querySelector('.chart-actions [data-act="prevstock"]');
     const nextStock = document.querySelector('.chart-actions [data-act="nextstock"]');
-    if (prevStock) prevStock.disabled = pos <= 0;
-    if (nextStock) nextStock.disabled = pos < 0 || pos >= list.length - 1;
+    if (S.train.round) {
+      // 训练历史单笔回放：上一条/下一条在历史记录里翻页
+      const rlist = S.train.rounds || [];
+      const rpos = rlist.findIndex((r) => r.id === S.train.round.id);
+      if (prevStock) prevStock.disabled = rpos <= 0;
+      if (nextStock) nextStock.disabled = rpos < 0 || rpos >= rlist.length - 1;
+    } else {
+      if (prevStock) prevStock.disabled = pos <= 0;
+      if (nextStock) nextStock.disabled = pos < 0 || pos >= list.length - 1;
+    }
+  }
+
+  function openTrainRoundNav(dir) {
+    const list = S.train.rounds || [];
+    const cur = S.train.round && S.train.round.id;
+    const pos = list.findIndex((r) => r.id === cur);
+    if (pos < 0) return;
+    const target = list[pos + dir];
+    if (!target) { toast(dir < 0 ? "已经是第一条" : "已经是最后一条"); return; }
+    openTrainRound(target.id);
   }
 
   async function favoriteCurrent() {
