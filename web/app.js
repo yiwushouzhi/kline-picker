@@ -1663,8 +1663,36 @@
     }
   }
 
-  function vib(ms) {
-    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* 忽略 */ }
+  // 触感反馈：必须在点击事件里同步调用（等 await 后调用会丢失用户手势，
+  // 浏览器会忽略震动）。iPhone Safari 没有震动 API，用短促提示音兜底。
+  let _audioCtx = null;
+
+  function tickSound() {
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      if (!AC) return;
+      if (!_audioCtx) _audioCtx = new AC();
+      if (_audioCtx.state === "suspended") _audioCtx.resume();
+      const t = _audioCtx.currentTime;
+      const o = _audioCtx.createOscillator();
+      const g = _audioCtx.createGain();
+      o.type = "square";
+      o.frequency.setValueAtTime(880, t);
+      g.gain.setValueAtTime(0.07, t);
+      g.gain.exponentialRampToValueAtTime(0.0001, t + 0.06);
+      o.connect(g);
+      g.connect(_audioCtx.destination);
+      o.start(t);
+      o.stop(t + 0.07);
+    } catch (e) { /* 忽略 */ }
+  }
+
+  function vib(pattern) {
+    let ok = false;
+    try {
+      if (navigator.vibrate) ok = navigator.vibrate(pattern);
+    } catch (e) { ok = false; }
+    if (!ok) tickSound();
   }
 
   // 把成交流水映射成图上标记
@@ -1708,6 +1736,7 @@
   }
 
   function trainNext() {
+    vib(18);
     if (!S.train.active || !S.chart) return;
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     S.chart.nextDay();
@@ -1716,8 +1745,8 @@
     // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
     if (st && st.revealEnd >= st.last) trainEnd();
   }
-  function trainBuy() { trainTrade("buy"); }
-  function trainSell() { trainTrade("sell"); }
+  function trainBuy() { vib(30); trainTrade("buy"); }
+  function trainSell() { vib([20, 40, 20]); trainTrade("sell"); }
   async function trainTrade(action) {
     if (!S.train.active || !S.train.session || !S.chart) return;
     const st = S.chart.state();
@@ -1730,8 +1759,6 @@
         body: JSON.stringify({ session_id: S.train.session.id, action, date: st.date, reveal_end: st.revealEnd }),
       });
       S.train.session = resp.session;
-      // 触感反馈 + 图上打标
-      vib(action === "buy" ? 35 : [25, 45, 25]);
       S.chart.setMarkers(trainMarkers(S.train.chart, S.train.session.trades));
       trainRecomputeLive();
       await loadTrainHistory();
@@ -1785,8 +1812,7 @@
       S.train.needLevels = false;
       S.train.pendingTrade = null;
       $("trainLevel").classList.add("hidden");
-      vib(20);
-      trainRecomputeLive();
+      updateRevealInfo();
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "设置失败");
     } finally {
@@ -2978,7 +3004,7 @@
     $("trReview").addEventListener("click", trainReview);
     $("trQuit").addEventListener("click", trainQuit);
     $("trNext").addEventListener("click", trainNextRound);
-    $("tlConfirm").addEventListener("click", confirmLevels);
+    $("tlConfirm").addEventListener("click", () => { vib(20); confirmLevels(); });
     $("trainHistory").addEventListener("click", (e) => {
       const row = e.target.closest(".row[data-rid]");
       if (row) openTrainRound(row.dataset.rid);
