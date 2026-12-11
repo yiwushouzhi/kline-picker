@@ -72,6 +72,7 @@
       holding: false,
       rounds: [],
       ending: false,
+      needLevels: false,
       meta: {},
     },
   };
@@ -1562,11 +1563,16 @@
     const hud = $("trainHud");
     hud.className = "train-hud " + (s.profit >= 0 ? "pos" : "neg");
     const pos = s.open_position;
+    const buy = (S.train.session.trades || []).filter((t) => t.action === "buy").pop();
+    const lv = buy && buy.take_profit
+      ? `止盈${buy.take_profit} 止损${buy.stop_loss}`
+      : (pos ? "未设止盈止损" : "");
     hud.innerHTML =
       `<span class="thu-ret">${trainFmtPct(s.return)}</span>` +
       `<span class="thu-pnl">${trainFmtMoney(s.profit)}</span>` +
       `<span class="thu-st">已平${s.closed}笔·胜率${s.winrate.toFixed(1)}%</span>` +
-      (pos ? `<span class="thu-pos">建仓 ${pos.date} @${pos.price}</span>` : `<span class="thu-pos">空仓</span>`);
+      (pos ? `<span class="thu-pos">建仓 ${pos.date} @${pos.price} ${lv}</span>`
+        : `<span class="thu-pos">空仓</span>`);
     hud.classList.remove("hidden");
     $("trainStatsCard").classList.remove("hidden");
     const winRate = s.closed ? s.winrate.toFixed(1) + "%" : "—";
@@ -1680,6 +1686,8 @@
     S.train.chart = chart;
     S.train.round = null;
     S.train.holding = false;
+    S.train.needLevels = false;
+    S.train.pendingTrade = null;
     S.current = { code: "", name: "双盲训练", date: chart.match_date, source: "train" };
     S.chartMode = "day";
     $("chartName").textContent = "双盲训练";
@@ -1701,6 +1709,7 @@
 
   function trainNext() {
     if (!S.train.active || !S.chart) return;
+    if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     S.chart.nextDay();
     updateRevealInfo();
     const st = S.chart.state();
@@ -1726,12 +1735,62 @@
       S.chart.setMarkers(trainMarkers(S.train.chart, S.train.session.trades));
       trainRecomputeLive();
       await loadTrainHistory();
-      toast(action === "buy" ? `已建仓 @ ${st.date}` : `已平仓 @ ${st.date}`);
+      if (action === "buy") {
+        const buys = (S.train.session.trades || []).filter((t) => t.action === "buy");
+        const last = buys[buys.length - 1];
+        openLevelDialog(last);
+      } else {
+        toast(`已平仓 @ ${st.date}`);
+      }
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "操作失败");
     } finally {
       if (btn) btn.disabled = false;
       trainRecomputeLive();
+    }
+  }
+
+  // 建仓后必须先设定止盈止损，才能点「下一日」
+  function openLevelDialog(trade) {
+    if (!trade) return;
+    const price = +trade.price;
+    S.train.needLevels = true;
+    S.train.pendingTrade = trade;
+    $("tlBuy").value = String(price);
+    $("tlTake").value = (price * 1.1).toFixed(2);
+    $("tlStop").value = (price * 0.95).toFixed(2);
+    $("trainLevel").classList.remove("hidden");
+    updateRevealInfo();
+    setTimeout(() => { const el = $("tlTake"); if (el) el.focus(); }, 50);
+  }
+
+  async function confirmLevels() {
+    const tr = S.train.pendingTrade;
+    if (!tr || !S.train.session) return;
+    const price = +tr.price;
+    const take = +$("tlTake").value;
+    const stop = +$("tlStop").value;
+    if (!take || !stop) { toast("请填写止盈价和止损价"); return; }
+    if (!(take > price)) { toast("止盈价必须高于买入价"); return; }
+    if (!(stop < price)) { toast("止损价必须低于买入价"); return; }
+    $("tlConfirm").disabled = true;
+    try {
+      await api("/api/train/levels", {
+        method: "POST",
+        body: JSON.stringify({ session_id: S.train.session.id, trade_id: tr.id,
+          take_profit: take, stop_loss: stop }),
+      });
+      tr.take_profit = take;
+      tr.stop_loss = stop;
+      S.train.needLevels = false;
+      S.train.pendingTrade = null;
+      $("trainLevel").classList.add("hidden");
+      vib(20);
+      trainRecomputeLive();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "设置失败");
+    } finally {
+      $("tlConfirm").disabled = false;
     }
   }
 
@@ -1898,6 +1957,8 @@
     $("chartSheet").classList.add("hidden");
     S.current = null;
     $("trainResult").classList.add("hidden");
+    $("trainLevel").classList.add("hidden");
+    S.train.needLevels = false;
     if (S.chart) S.chart.setMarkers([]);
     if (S.train.active) {
       S.train.active = false;
@@ -2116,9 +2177,10 @@
       $("trainBar").classList.remove("hidden");
       $("revealInfo").textContent =
         `训练 · 起点 ${st.matchDate} · 已揭示到 ${st.date} · ` +
-        `第 ${st.revealEnd - st.matchIdx} / ${st.last - st.matchIdx} 日`;
+        `第 ${st.revealEnd - st.matchIdx} / ${st.last - st.matchIdx} 日` +
+        (S.train.needLevels ? " · 请先设置止盈止损" : "");
       const tn = $("trainNext");
-      if (tn) tn.disabled = st.revealEnd >= st.last;
+      if (tn) tn.disabled = st.revealEnd >= st.last || S.train.needLevels;
       trainRecomputeLive();
       return;
     }
@@ -2916,6 +2978,7 @@
     $("trReview").addEventListener("click", trainReview);
     $("trQuit").addEventListener("click", trainQuit);
     $("trNext").addEventListener("click", trainNextRound);
+    $("tlConfirm").addEventListener("click", confirmLevels);
     $("trainHistory").addEventListener("click", (e) => {
       const row = e.target.closest(".row[data-rid]");
       if (row) openTrainRound(row.dataset.rid);

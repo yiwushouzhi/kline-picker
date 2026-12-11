@@ -490,14 +490,19 @@ def _train_rounds(session: dict) -> list:
     chart = session.get("chart") or {}
     close = chart.get("close") or []
     ts_map = {t.get("id"): t.get("ts") for t in (session.get("trades") or [])}
+    buy_map = {t.get("id"): t for t in (session.get("trades") or [])
+               if t.get("action") == "buy"}
     base = st["base"]
     rows = []
     for r in st["rounds"]:
+        bt = buy_map.get(r["buy_id"]) or {}
         rows.append({
             "id": r["buy_id"],
             "session_id": session.get("id"),
             "buy_date": r["buy_date"],
             "buy_price": r["buy_price"],
+            "take_profit": bt.get("take_profit"),
+            "stop_loss": bt.get("stop_loss"),
             "sell_date": r["sell_date"],
             "sell_price": r["sell_price"],
             "pnl": round(r["pnl"], 2),
@@ -525,6 +530,8 @@ def _train_rounds(session: dict) -> list:
             "session_id": session.get("id"),
             "buy_date": op["date"],
             "buy_price": op["price"],
+            "take_profit": (buy_map.get(op["id"]) or {}).get("take_profit"),
+            "stop_loss": (buy_map.get(op["id"]) or {}).get("stop_loss"),
             "sell_date": "",
             "sell_price": None,
             "pnl": round(pnl, 2),
@@ -1979,6 +1986,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_start(body)
         if path == "/api/train/trade":
             return self._train_trade(body)
+        if path == "/api/train/levels":
+            return self._train_levels(body)
         if path == "/api/train/end":
             return self._train_end(body)
         if path == "/api/train/delete":
@@ -2529,6 +2538,47 @@ class Handler(BaseHTTPRequestHandler):
             session["trades"] = trades
             _write_train_raw(raw)
             return self._json(_train_session_public(session, include_chart=False))
+
+    def _train_levels(self, body: dict):
+        """建仓后设置止盈止损：必须止损 < 买入价 < 止盈。"""
+        sid = str(body.get("session_id") or "").strip()
+        tid = str(body.get("trade_id") or "").strip()
+        try:
+            take = float(body.get("take_profit"))
+            stop = float(body.get("stop_loss"))
+        except (TypeError, ValueError):
+            return self._err(400, "请输入止盈价和止损价")
+        if not sid or not tid:
+            return self._err(400, "参数错误")
+        with _train_lock:
+            raw = _read_train_raw()
+            session = None
+            for s in raw.get("sessions") or []:
+                if s.get("id") == sid:
+                    session = s
+                    break
+            if session is None:
+                return self._err(404, "训练记录不存在")
+            if session.get("status") == "ended":
+                return self._err(400, "该训练已结束")
+            trade = None
+            for t in session.get("trades") or []:
+                if t.get("id") == tid and t.get("action") == "buy":
+                    trade = t
+                    break
+            if trade is None:
+                return self._err(404, "建仓记录不存在")
+            price = float(trade.get("price") or 0)
+            if take <= price:
+                return self._err(400, "止盈价必须高于买入价")
+            if stop >= price:
+                return self._err(400, "止损价必须低于买入价")
+            trade["take_profit"] = round(take, 3)
+            trade["stop_loss"] = round(stop, 3)
+            _write_train_raw(raw)
+            return self._json({"ok": True,
+                               "take_profit": trade["take_profit"],
+                               "stop_loss": trade["stop_loss"]})
 
     def _train_end(self, body: dict):
         sid = str(body.get("session_id") or "").strip()

@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261211b">
+<link rel="stylesheet" href="/static/style.css?v=20261211c">
 </head>
 <body class="theme-dark density-normal">
 
@@ -511,9 +511,22 @@
   </div>
 </div>
 
+<div id="trainLevel" class="chart-confirm hidden">
+  <div class="chart-confirm-card tr-card">
+    <p class="tr-title">设置止盈止损</p>
+    <div class="field-row"><label>买入价</label><input id="tlBuy" type="text" readonly></div>
+    <div class="field-row"><label>止盈价</label><input id="tlTake" type="number" step="0.01" inputmode="decimal"></div>
+    <div class="field-row"><label>止损价</label><input id="tlStop" type="number" step="0.01" inputmode="decimal"></div>
+    <p class="tr-note">止盈价须高于买入价，止损价须低于买入价。设置完成后才能点「下一日」。</p>
+    <div class="chart-confirm-actions tr-actions">
+      <button id="tlConfirm" type="button" class="primary">确认</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261211b"></script>
-<script src="/static/app.js?v=20261211b"></script>
+<script src="/static/chart.js?v=20261211c"></script>
+<script src="/static/app.js?v=20261211c"></script>
 </body>
 </html>
