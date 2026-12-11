@@ -1551,6 +1551,14 @@
     return (v >= 0 ? "+" : "") + s;
   }
   function trainFmtPct(v) { return (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; }
+  // 资金总量不带正负号
+  function trainFmtCapital(v) {
+    const x = v || 0;
+    const n = Math.abs(x);
+    if (n >= 1e8) return (x / 1e8).toFixed(2) + "亿";
+    if (n >= 1e4) return (x / 1e4).toFixed(2) + "万";
+    return (Math.round(x * 100) / 100).toString();
+  }
 
   function trainRecomputeLive() {
     if (!S.train.active || !S.train.session || !S.train.chart) return;
@@ -1572,6 +1580,7 @@
     hud.innerHTML =
       `<span class="thu-ret">${trainFmtPct(s.return)}</span>` +
       `<span class="thu-pnl">${trainFmtMoney(s.profit)}</span>` +
+      `<span class="thu-eq">资金 ${trainFmtCapital(s.equity)}</span>` +
       `<span class="thu-st">已平${s.closed}笔·胜率${s.winrate.toFixed(1)}%</span>` +
       (pos ? `<span class="thu-pos">建仓 ${pos.date} @${pos.price} ${lv}</span>`
         : `<span class="thu-pos">空仓</span>`);
@@ -1579,6 +1588,7 @@
     $("trainStatsCard").classList.remove("hidden");
     const winRate = s.closed ? s.winrate.toFixed(1) + "%" : "—";
     $("trainStats").innerHTML =
+      `<div class="ts-cell"><b>${trainFmtCapital(s.equity)}</b><span>当前资金</span></div>` +
       `<div class="ts-cell"><b>${trainFmtPct(s.return)}</b><span>收益率</span></div>` +
       `<div class="ts-cell"><b>${trainFmtMoney(s.profit)}</b><span>收益额</span></div>` +
       `<div class="ts-cell"><b>${winRate}</b><span>建仓胜率</span></div>` +
@@ -1959,6 +1969,7 @@
     const winRate = s.closed ? (s.winrate || 0).toFixed(1) + "%" : "—";
     $("trTitle").textContent = "本局结束";
     $("trStats").innerHTML =
+      `<div class="ts-cell"><b>${trainFmtCapital(s.equity != null ? s.equity : (s.base || 0) + (s.profit || 0))}</b><span>当前资金</span></div>` +
       `<div class="ts-cell"><b>${trainFmtPct(s.return || 0)}</b><span>收益率</span></div>` +
       `<div class="ts-cell"><b>${trainFmtMoney(s.profit || 0)}</b><span>收益额</span></div>` +
       `<div class="ts-cell"><b>${winRate}</b><span>建仓胜率</span></div>` +
