@@ -71,6 +71,7 @@
       chart: null,          // 当前训练图表数据（脱敏，含 close 数组）
       holding: false,
       rounds: [],
+      ending: false,
       meta: {},
     },
   };
@@ -1702,6 +1703,9 @@
     if (!S.train.active || !S.chart) return;
     S.chart.nextDay();
     updateRevealInfo();
+    const st = S.chart.state();
+    // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
+    if (st && st.revealEnd >= st.last) trainEnd();
   }
   function trainBuy() { trainTrade("buy"); }
   function trainSell() { trainTrade("sell"); }
@@ -1732,7 +1736,8 @@
   }
 
   async function trainEnd() {
-    if (!S.train.session) return;
+    if (!S.train.session || S.train.ending) return;
+    S.train.ending = true;
     try {
       const resp = await api("/api/train/end", {
         method: "POST", body: JSON.stringify({ session_id: S.train.session.id }),
@@ -1745,6 +1750,7 @@
       $("chartName").textContent = sess.name || "双盲训练";
       $("chartCode").textContent = `${sess.code || ""} · 起点 ${sess.start_date}`;
       if (resp.chart && S.chart) {
+        S.train.chart = resp.chart;
         S.chart.setData(resp.chart);
         S.chart.setMarkers(trainMarkers(resp.chart, sess.trades));
         renderLegend(resp.chart.mas);
@@ -1755,11 +1761,71 @@
       document.getElementById("chartModes")?.classList.remove("hidden");
       updateRevealInfo();
       await loadTrainHistory();
-      const s = sess.stats || {};
-      toast(`训练结束：收益率 ${(s.return || 0).toFixed(2)}%，收益额 ${trainFmtMoney(s.profit || 0)}`);
+      showTrainResult(sess);
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "结束失败");
+    } finally {
+      S.train.ending = false;
     }
+  }
+
+  // 本局结束弹窗：复盘 / 结束 / 下一局
+  function showTrainResult(sess) {
+    const s = (sess && sess.stats) || {};
+    const winRate = s.closed ? (s.winrate || 0).toFixed(1) + "%" : "—";
+    $("trTitle").textContent = "本局结束";
+    $("trStats").innerHTML =
+      `<div class="ts-cell"><b>${trainFmtPct(s.return || 0)}</b><span>收益率</span></div>` +
+      `<div class="ts-cell"><b>${trainFmtMoney(s.profit || 0)}</b><span>收益额</span></div>` +
+      `<div class="ts-cell"><b>${winRate}</b><span>建仓胜率</span></div>` +
+      `<div class="ts-cell"><b>${s.closed || 0}</b><span>已平仓</span></div>` +
+      `<div class="ts-cell"><b>${s.trades || 0}</b><span>操作次数</span></div>` +
+      `<div class="ts-cell"><b>${s.holding ? "持仓中" : "空仓"}</b><span>结束状态</span></div>`;
+    $("trNote").textContent = sess && sess.name
+      ? `已揭晓：${sess.name} ${sess.code || ""}`
+      : "复盘可查看已揭晓的全部K线";
+    $("trainResult").classList.remove("hidden");
+  }
+
+  function hideTrainResult() {
+    $("trainResult").classList.add("hidden");
+  }
+
+  // 复盘：保留/重开图表，已揭晓全部K线，可缩放查看
+  function trainReview() {
+    hideTrainResult();
+    const chart = S.train.chart;
+    if (!chart || !S.chart) return;
+    if ($("chartSheet").classList.contains("hidden")) {
+      S.current = { code: S.train.session && S.train.session.code || "",
+        name: (S.train.session && S.train.session.name) || "双盲训练",
+        date: chart.match_date, source: "train" };
+      $("chartSheet").classList.remove("hidden");
+      $("chartName").textContent = (S.train.session && S.train.session.name) || "双盲训练";
+      $("chartCode").textContent = S.train.session
+        ? `${S.train.session.code || ""} · 起点 ${S.train.session.start_date}` : "";
+      $("ohlcBar").textContent = "训练复盘";
+      $("chartLandscape").textContent = "横屏";
+      S.chart.setData(chart);
+      S.chart.setMarkers((S.train.session && trainMarkers(chart, S.train.session.trades)) || []);
+      requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
+    }
+    S.chart.fitAll();
+    updateRevealInfo();
+    toast("已揭晓全部K线，可缩放复盘");
+  }
+
+  // 结束：关闭图表回到训练页
+  function trainQuit() {
+    hideTrainResult();
+    closeChart();
+  }
+
+  // 下一局：沿用当前配置，直接开新的一局
+  async function trainNextRound() {
+    hideTrainResult();
+    closeChart();
+    await startTraining();
   }
 
   async function openTrainRound(rid) {
@@ -1831,6 +1897,7 @@
     }
     $("chartSheet").classList.add("hidden");
     S.current = null;
+    $("trainResult").classList.add("hidden");
     if (S.chart) S.chart.setMarkers([]);
     if (S.train.active) {
       S.train.active = false;
@@ -2846,6 +2913,9 @@
     $("trainBuy").addEventListener("click", trainBuy);
     $("trainSell").addEventListener("click", trainSell);
     $("trainNext").addEventListener("click", trainNext);
+    $("trReview").addEventListener("click", trainReview);
+    $("trQuit").addEventListener("click", trainQuit);
+    $("trNext").addEventListener("click", trainNextRound);
     $("trainHistory").addEventListener("click", (e) => {
       const row = e.target.closest(".row[data-rid]");
       if (row) openTrainRound(row.dataset.rid);

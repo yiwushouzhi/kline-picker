@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261211a">
+<link rel="stylesheet" href="/static/style.css?v=20261211b">
 </head>
 <body class="theme-dark density-normal">
 
@@ -498,9 +498,22 @@
   </div>
 </div>
 
+<div id="trainResult" class="chart-confirm hidden">
+  <div class="chart-confirm-card tr-card">
+    <p class="tr-title" id="trTitle">本局结束</p>
+    <div id="trStats" class="train-stats tr-stats"></div>
+    <p class="tr-note" id="trNote"></p>
+    <div class="chart-confirm-actions tr-actions">
+      <button id="trReview" type="button" class="link">复盘</button>
+      <button id="trQuit" type="button" class="link">结束</button>
+      <button id="trNext" type="button" class="primary">下一局</button>
+    </div>
+  </div>
+</div>
+
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261211a"></script>
-<script src="/static/app.js?v=20261211a"></script>
+<script src="/static/chart.js?v=20261211b"></script>
+<script src="/static/app.js?v=20261211b"></script>
 </body>
 </html>

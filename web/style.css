@@ -539,6 +539,14 @@ body.chart-landscape #chartSheet .train-hud { display: none; }
 .chart-confirm-card p { margin: 0 0 16px; font-size: 14px; line-height: 1.5; }
 .chart-confirm-actions { display: flex; justify-content: flex-end; gap: 8px; }
 
+/* 本局结束弹窗 */
+.tr-card { max-width: 340px; }
+.tr-title { font-size: 15px; font-weight: 600; margin: 0 0 12px; }
+.tr-stats { margin-bottom: 4px; }
+.tr-note { color: var(--muted); font-size: 12px; margin: 10px 0 0; line-height: 1.5; }
+.tr-actions { margin-top: 16px; }
+.tr-actions button { flex: 1; }
+
 .toast {
   position: fixed;
   left: 50%;
