@@ -678,7 +678,7 @@
           ctx.restore();
           ctx.font = "10px -apple-system, sans-serif";
           const tw = ctx.measureText(label).width + 10;
-          const bx = padL + plotW - tw - 2;
+          const bx = padL + 4;
           ctx.globalAlpha = lv.editable ? 0.95 : 0.8;
           ctx.fillStyle = color;
           ctx.fillRect(bx, py - 8, tw, 16);

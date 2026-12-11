@@ -1988,6 +1988,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_trade(body)
         if path == "/api/train/levels":
             return self._train_levels(body)
+        if path == "/api/train/reveal":
+            return self._train_reveal(body)
         if path == "/api/train/end":
             return self._train_end(body)
         if path == "/api/train/delete":
@@ -2538,6 +2540,27 @@ class Handler(BaseHTTPRequestHandler):
             session["trades"] = trades
             _write_train_raw(raw)
             return self._json(_train_session_public(session, include_chart=False))
+
+    def _train_reveal(self, body: dict):
+        """同步揭示进度，让持仓浮盈在历史/总战绩里与图上一致。"""
+        sid = str(body.get("session_id") or "").strip()
+        try:
+            reveal_end = int(body.get("reveal_end"))
+        except (TypeError, ValueError):
+            return self._err(400, "参数错误")
+        with _train_lock:
+            raw = _read_train_raw()
+            for s in raw.get("sessions") or []:
+                if s.get("id") == sid:
+                    chart = s.get("chart") or {}
+                    n = len(chart.get("dates") or [])
+                    if n:
+                        last = n - 1
+                        cur = int(chart.get("reveal_end") or 0)
+                        chart["reveal_end"] = min(last, max(cur, reveal_end))
+                    _write_train_raw(raw)
+                    return self._json({"ok": True})
+            return self._err(404, "训练记录不存在")
 
     def _train_levels(self, body: dict):
         """建仓后设置止盈止损：必须止损 < 买入价 < 止盈。"""

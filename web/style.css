@@ -416,6 +416,26 @@ textarea {
   padding: 4px 8px 6px;
 }
 .train-bar-left, .train-bar-right { display: flex; gap: 6px; }
+.level-bar { align-items: center; }
+.level-rows { display: flex; flex-direction: column; gap: 6px; flex: 1; }
+.level-row { display: flex; align-items: center; gap: 6px; }
+.level-name { font-size: 12px; width: 26px; flex: none; }
+.level-name.up { color: var(--up); }
+.level-name.down { color: var(--down); }
+.level-btn {
+  width: 40px; height: 32px; flex: none;
+  font-size: 20px; line-height: 1;
+  background: var(--panel-2); color: var(--text);
+  border: 1px solid var(--line); border-radius: 8px;
+  touch-action: manipulation;
+  -webkit-user-select: none; user-select: none;
+}
+.level-btn:active { background: var(--accent-dim); }
+.level-val {
+  min-width: 58px; text-align: center;
+  font-size: 14px; font-variant-numeric: tabular-nums;
+}
+#levelConfirm { align-self: center; padding: 0 18px; height: 70px; }
 .train-bar button {
   background: var(--panel);
   border: 1px solid var(--line);

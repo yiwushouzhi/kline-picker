@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261211g">
+<link rel="stylesheet" href="/static/style.css?v=20261211j">
 </head>
 <body class="theme-dark density-normal">
 
@@ -212,6 +212,7 @@
         <span>训练历史 <b id="trainHistCount">0</b></span>
         <button id="btnTrainRefresh" class="link">刷新</button>
       </div>
+      <div id="trainOverall" class="train-stats"></div>
       <div id="trainHistory" class="list"></div>
     </section>
 
@@ -425,11 +426,22 @@
     <button data-act="prevstock">上一条</button>
     <button data-act="nextstock">下一条</button>
   </div>
-  <div class="train-bar hidden" id="levelBar">
-    <div class="train-bar-left"><span class="level-hint" id="levelHint">拖动图中横线设置止盈/止损</span></div>
-    <div class="train-bar-right">
-      <button id="levelConfirm" class="primary" type="button">确认</button>
+  <div class="train-bar level-bar hidden" id="levelBar">
+    <div class="level-rows">
+      <div class="level-row">
+        <span class="level-name up">止盈</span>
+        <button id="takeMinus" class="level-btn" type="button">−</button>
+        <span class="level-val" id="takeVal">--</span>
+        <button id="takePlus" class="level-btn" type="button">＋</button>
+      </div>
+      <div class="level-row">
+        <span class="level-name down">止损</span>
+        <button id="stopMinus" class="level-btn" type="button">−</button>
+        <span class="level-val" id="stopVal">--</span>
+        <button id="stopPlus" class="level-btn" type="button">＋</button>
+      </div>
     </div>
+    <button id="levelConfirm" class="primary" type="button">确认</button>
   </div>
   <div class="train-bar hidden" id="trainBar">
     <div class="train-bar-left">
@@ -519,7 +531,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261211g"></script>
-<script src="/static/app.js?v=20261211g"></script>
+<script src="/static/chart.js?v=20261211j"></script>
+<script src="/static/app.js?v=20261211j"></script>
 </body>
 </html>

@@ -1609,6 +1609,7 @@
     const list = $("trainHistory");
     const items = S.train.rounds || [];
     $("trainHistCount").textContent = items.length;
+    renderTrainOverall(items);
     if (!items.length) {
       list.innerHTML = '<div class="row"><div class="muted">还没有建仓记录，配置好参数后点"开始训练"。</div></div>';
       return;
@@ -1633,6 +1634,26 @@
         </div>
       </div>`;
     }).join("");
+  }
+
+  // 全部训练的总战绩（跨局汇总每一笔建仓）
+  function renderTrainOverall(items) {
+    const box = $("trainOverall");
+    if (!box) return;
+    if (!items.length) { box.innerHTML = ""; return; }
+    const sessions = new Set(items.map((r) => r.session_id)).size;
+    const closed = items.filter((r) => r.status !== "holding");
+    const wins = closed.filter((r) => (r.pnl || 0) > 0).length;
+    const pnl = items.reduce((a, r) => a + (r.pnl || 0), 0);
+    const winrate = closed.length ? wins / closed.length * 100 : 0;
+    const avgRet = items.reduce((a, r) => a + (r.ret || 0), 0) / items.length;
+    box.innerHTML =
+      `<div class="ts-cell"><b>${sessions}</b><span>局数</span></div>` +
+      `<div class="ts-cell"><b>${items.length}</b><span>总笔数</span></div>` +
+      `<div class="ts-cell"><b>${closed.length}</b><span>已平仓</span></div>` +
+      `<div class="ts-cell"><b>${winrate.toFixed(1)}%</b><span>建仓胜率</span></div>` +
+      `<div class="ts-cell"><b class="${pnl >= 0 ? "pos" : "neg"}">${trainFmtMoney(pnl)}</b><span>累计盈亏</span></div>` +
+      `<div class="ts-cell"><b class="${avgRet >= 0 ? "pos" : "neg"}">${trainFmtPct(avgRet)}</b><span>平均每笔</span></div>`;
   }
 
   async function startTraining() {
@@ -1754,6 +1775,7 @@
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     S.chart.nextDay();
     updateRevealInfo();
+    queueTrainReveal();
     const st = S.chart.state();
     // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
     if (st && st.revealEnd >= st.last) trainEnd();
@@ -1802,8 +1824,7 @@
       buy: price,
       take: +(price * 1.1).toFixed(2),
       stop: +(price * 0.95).toFixed(2),
-      editable: true,
-      onChange: () => updateLevelHint(),
+      editable: false,
     });
     $("levelBar").classList.remove("hidden");
     updateLevelHint();
@@ -1813,8 +1834,46 @@
   function updateLevelHint() {
     const lv = S.chart && S.chart.levels;
     if (!lv) return;
-    $("levelHint").textContent =
-      `拖横线调价 · 止盈 ${(+lv.take).toFixed(2)} / 止损 ${(+lv.stop).toFixed(2)}`;
+    $("takeVal").textContent = (+lv.take).toFixed(2);
+    $("stopVal").textContent = (+lv.stop).toFixed(2);
+  }
+
+  // 用加减按钮调价：每点一次按买入价的 1% 步进，可长按连续调整
+  function adjustLevel(which, dir) {
+    const lv = S.chart && S.chart.levels;
+    if (!lv || !S.train.needLevels) return;
+    const buy = +lv.buy || 0;
+    const step = Math.max(0.01, +(buy * 0.01).toFixed(2));
+    const cur = which === "take" ? +lv.take : +lv.stop;
+    let next = +(cur + dir * step).toFixed(2);
+    if (which === "take") {
+      next = Math.max(+(buy * 1.005).toFixed(2), next);
+      lv.take = next;
+    } else {
+      next = Math.min(+(buy * 0.995).toFixed(2), Math.max(0.01, next));
+      lv.stop = next;
+    }
+    S.chart.setLevels(lv);
+    updateLevelHint();
+    vib(8);
+  }
+
+  function bindStepper(id, fn) {
+    const el = $(id);
+    if (!el) return;
+    let timer = null, rep = null;
+    const clear = () => {
+      if (timer) clearTimeout(timer);
+      if (rep) clearInterval(rep);
+      timer = rep = null;
+    };
+    el.addEventListener("pointerdown", (e) => {
+      e.preventDefault();
+      fn();
+      timer = setTimeout(() => { rep = setInterval(fn, 90); }, 380);
+    });
+    ["pointerup", "pointercancel", "pointerleave"].forEach((ev) =>
+      el.addEventListener(ev, clear));
   }
 
   async function confirmLevels() {
@@ -2002,7 +2061,30 @@
     loadChart();
   }
 
+  // 揭示进度防抖同步，保证历史/总战绩里的浮动盈亏与图上一致
+  let revealTimer = null;
+  function queueTrainReveal() {
+    if (revealTimer) clearTimeout(revealTimer);
+    revealTimer = setTimeout(() => { syncTrainReveal(); }, 400);
+  }
+
+  // 离开图表面板时把揭示进度同步给服务端，历史里的浮动盈亏才准确
+  function syncTrainReveal() {
+    try {
+      if (!S.train.active || !S.train.session || !S.chart) return null;
+      const st = S.chart.state();
+      return api("/api/train/reveal", {
+        method: "POST",
+        body: JSON.stringify({ session_id: S.train.session.id, reveal_end: st.revealEnd }),
+      }).catch(() => {});
+    } catch (e) {
+      return null;
+    }
+  }
+
   function closeChart() {
+    const wasTraining = S.train.active;
+    const syncing = wasTraining ? syncTrainReveal() : null;
     S.chartSeq += 1;
     if (S.landscape) {
       S.landscape = false;
@@ -2026,6 +2108,7 @@
     }
     renderFavList();
     renderResults();
+    if (syncing) syncing.finally(() => loadTrainHistory());
   }
 
   function syncChartModeButtons() {
@@ -3037,6 +3120,10 @@
     $("trQuit").addEventListener("click", trainQuit);
     $("trNext").addEventListener("click", trainNextRound);
     $("levelConfirm").addEventListener("click", () => { vib(20, $("levelConfirm")); confirmLevels(); });
+    bindStepper("takeMinus", () => adjustLevel("take", -1));
+    bindStepper("takePlus", () => adjustLevel("take", 1));
+    bindStepper("stopMinus", () => adjustLevel("stop", -1));
+    bindStepper("stopPlus", () => adjustLevel("stop", 1));
     $("trainHistory").addEventListener("click", (e) => {
       const row = e.target.closest(".row[data-rid]");
       if (row) openTrainRound(row.dataset.rid);
