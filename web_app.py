@@ -431,6 +431,17 @@ def _train_stats(session: dict) -> dict:
     open_pos = None          # {date, price, cost, id}
     closed = []              # {buy_id, buy_date, sell_date, pnl, ret, win}
     last_close = close[-1] if close and close[-1] is not None else None
+    if close:
+        # 估值日：进行中按已揭示K线；已结束按结束当日（老数据无记录则按最后一根）
+        idx = None
+        if session.get("status") != "ended":
+            idx = int(chart.get("reveal_end") or 0)
+        elif session.get("settle_idx") is not None:
+            idx = int(session["settle_idx"])
+        if idx is not None:
+            idx = max(0, min(len(close) - 1, idx))
+            if close[idx] is not None:
+                last_close = close[idx]
     for t in trades:
         action = t.get("action")
         price = t.get("price")
@@ -1992,6 +2003,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_reveal(body)
         if path == "/api/train/end":
             return self._train_end(body)
+        if path == "/api/train/reset":
+            return self._train_reset(body)
         if path == "/api/train/delete":
             return self._train_delete(body)
         if path == "/api/favorites/add":
@@ -2397,8 +2410,30 @@ class Handler(BaseHTTPRequestHandler):
             except Exception:  # noqa: BLE001
                 continue
         rounds.sort(key=lambda r: r.get("created") or 0, reverse=True)
+        capital = raw.get("capital")
+        if capital is None:
+            # 旧数据没有账户资金字段：用最近一局的结算资金，没有则用默认本金
+            ended = [s for s in sessions if s.get("status") == "ended"]
+            capital = _train_stats(ended[0])["equity"] if ended else TRAIN_BASE_DEFAULT
+        summaries = []
+        for s in sessions:
+            try:
+                st = _train_stats(s)
+            except Exception:  # noqa: BLE001
+                continue
+            row = {"id": s.get("id"), "created": s.get("created"),
+                   "start_date": s.get("start_date"), "status": s.get("status"),
+                   "base": st["base"], "equity": st["equity"],
+                   "profit": st["profit"], "return": st["return"],
+                   "trades": st["trades"], "closed": st["closed"]}
+            if s.get("status") == "ended":
+                row["code"] = s.get("code")
+                row["name"] = s.get("name")
+            summaries.append(row)
         return self._json({
             "rounds": rounds,
+            "capital": capital,
+            "sessions": summaries,
             "base_default": TRAIN_BASE_DEFAULT,
             "pre_bars_default": TRAIN_PRE_BARS_DEFAULT,
             "forward_default": TRAIN_FWD_BARS_DEFAULT,
@@ -2465,6 +2500,8 @@ class Handler(BaseHTTPRequestHandler):
         stock = sample["stock"]
         with _train_lock:
             raw = _read_train_raw()
+            # 本金结转：有账户资金就用账户资金（上一局结算后的总资金）
+            base = float(raw.get("capital") or base)
             sid = _train_new_id(raw)
             session = {
                 "id": sid,
@@ -2616,9 +2653,28 @@ class Handler(BaseHTTPRequestHandler):
                     break
             if session is None:
                 return self._err(404, "训练记录不存在")
+            first_end = session.get("status") != "ended"
+            if first_end:
+                # 按结束当日已揭示K线结算，并把总资金结转给下一局
+                ch = session.get("chart") or {}
+                session["settle_idx"] = int(ch.get("reveal_end") or 0)
+                raw["capital"] = _train_stats(session)["equity"]
             session["status"] = "ended"
             _write_train_raw(raw)
             return self._json(_train_session_public(session, include_chart=True))
+
+    def _train_reset(self, body: dict):
+        """重置账户总资金；之后的每一局从该本金重新开始。历史记录保留。"""
+        try:
+            base = float(body.get("base") or TRAIN_BASE_DEFAULT)
+        except (TypeError, ValueError):
+            base = TRAIN_BASE_DEFAULT
+        base = max(1000.0, base)
+        with _train_lock:
+            raw = _read_train_raw()
+            raw["capital"] = base
+            _write_train_raw(raw)
+        return self._json({"ok": True, "capital": base})
 
     def _train_delete(self, body: dict):
         sid = str(body.get("session_id") or "").strip()

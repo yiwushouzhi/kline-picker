@@ -1607,6 +1607,9 @@
     try {
       const resp = await api("/api/train/sessions");
       S.train.rounds = resp.rounds || [];
+      S.train.capital = resp.capital;
+      S.train.sessions = resp.sessions || [];
+      renderTrainAccount();
       if (!$("trainPreBars").value) $("trainPreBars").value = resp.pre_bars_default || 60;
       if (!$("trainFwd").value) $("trainFwd").value = resp.forward_default || 120;
       if (!$("trainBase").value) $("trainBase").value = resp.base_default || 100000;
@@ -1646,6 +1649,51 @@
         </div>
       </div>`;
     }).join("");
+  }
+
+  // 账户总资金 + 每局资金结转列表
+  function renderTrainAccount() {
+    const cap = $("trainCapital");
+    if (!cap) return;
+    const list = S.train.sessions || [];
+    const capital = S.train.capital;
+    cap.textContent = capital == null ? "—" : trainFmtCapital(capital);
+    const active = list.find((s) => s.status === "active");
+    $("trainCapitalSub").textContent = active
+      ? `进行中 ${active.id} · 当前 ${trainFmtCapital(active.equity)}，结束后结转`
+      : `共 ${list.length} 局 · 每局盈亏自动结转到下一局`;
+    const box = $("trainSessions");
+    if (!list.length) {
+      box.innerHTML = '<div class="row"><div class="muted">还没有训练局。</div></div>';
+      return;
+    }
+    box.innerHTML = list.slice(0, 30).map((s) => {
+      const pc = (s.profit || 0) >= 0 ? "pos" : "neg";
+      const tag = s.status === "ended" ? (s.name || s.code || "已揭晓") : "进行中";
+      return `<div class="row">
+        <div class="row-body">
+          <div class="row-title"><span class="rc">${s.id}</span>
+            <span class="badge${s.status === "ended" ? " over" : ""}">${tag}</span></div>
+          <div class="row-sub"><span>${s.start_date || ""}</span>
+            <span>· ${trainFmtCapital(s.base)} → ${trainFmtCapital(s.equity)}</span></div>
+        </div>
+        <div class="row-end"><span class="${pc}">${trainFmtPct(s.return || 0)}</span>
+          <span class="muted small">${trainFmtMoney(s.profit || 0)}</span></div>
+      </div>`;
+    }).join("");
+  }
+
+  async function resetTrainCapital() {
+    const base = Math.max(1000, Number($("trainBase").value) || 100000);
+    if (!confirm(`把账户总资金重置为 ${trainFmtCapital(base)}？\n历史记录保留，下一局从该本金开始。`)) return;
+    try {
+      const r = await api("/api/train/reset", { method: "POST", body: JSON.stringify({ base }) });
+      S.train.capital = r.capital;
+      renderTrainAccount();
+      toast("已重置，下一局从 " + trainFmtCapital(r.capital) + " 开始");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "重置失败");
+    }
   }
 
   // 全部训练的总战绩（跨局汇总每一笔建仓）
@@ -3154,6 +3202,7 @@
     });
     $("btnTrainStart").addEventListener("click", startTraining);
     $("btnTrainRefresh").addEventListener("click", () => loadTrainHistory().catch(() => {}));
+    $("btnTrainReset").addEventListener("click", resetTrainCapital);
     $("btnTrainEnd").addEventListener("click", trainEnd);
     $("trainBuy").addEventListener("click", trainBuy);
     $("trainSell").addEventListener("click", trainSell);

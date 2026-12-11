@@ -986,3 +986,7 @@ body.chart-landscape #chartSheet .chart-wrap { min-height: 0; }
   .folder-actions button { min-width: calc(50% - 4px); }
 }
 
+
+/* 账户总资金 */
+.train-capital { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+.train-capital b { font-size: 26px; font-weight: 700; letter-spacing: .5px; }

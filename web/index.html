@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261211m">
+<link rel="stylesheet" href="/static/style.css?v=20261211n">
 </head>
 <body class="theme-dark density-normal">
 
@@ -196,7 +196,8 @@
           <div class="field-row"><label>训练K线</label><input id="trainFwd" type="number" min="20" max="600" value="120"></div>
         </div>
         <div class="hint">起点前K线：起点之前展示多少根历史K线，用于看趋势，不参与盈亏。训练K线：起点之后最多走多少根，走完即揭晓。</div>
-        <div class="field-row"><label>模拟本金</label><input id="trainBase" type="number" min="1000" step="1000" value="100000"></div>
+        <div class="field-row"><label>重置本金</label><input id="trainBase" type="number" min="1000" step="1000" value="100000"></div>
+        <div class="hint">每局自动结转：新一局的本金 = 上一局结束时的总资金。点"重置资金"才会用这里的本金重新开始。</div>
         <button id="btnTrainStart" class="primary wide">开始训练</button>
         <div id="trainStatus" class="status muted"></div>
       </div>
@@ -207,6 +208,17 @@
         </div>
         <div id="trainStats" class="train-stats"></div>
       </div>
+
+      <div class="card" id="trainCapitalCard">
+        <div class="card-head"><span>账户总资金</span>
+          <button id="btnTrainReset" class="link">重置资金</button>
+        </div>
+        <div class="train-capital"><b id="trainCapital">—</b>
+          <span id="trainCapitalSub" class="muted small">每局盈亏自动结转到下一局</span>
+        </div>
+      </div>
+      <div class="list-head"><span>每局资金</span></div>
+      <div id="trainSessions" class="list"></div>
 
       <div class="list-head">
         <span>训练历史 <b id="trainHistCount">0</b></span>
@@ -531,7 +543,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261211m"></script>
-<script src="/static/app.js?v=20261211m"></script>
+<script src="/static/chart.js?v=20261211n"></script>
+<script src="/static/app.js?v=20261211n"></script>
 </body>
 </html>
