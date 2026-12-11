@@ -1577,6 +1577,11 @@
     const lv = buy && buy.take_profit
       ? `止盈${buy.take_profit} 止损${buy.stop_loss}`
       : (pos ? "未设止盈止损" : "");
+    const editBtn = $("btnLevelEdit");
+    if (editBtn) {
+      editBtn.classList.toggle("hidden",
+        !(s.holding && buy && buy.take_profit != null && !S.train.levelEditing));
+    }
     hud.innerHTML =
       `<span class="thu-ret">${trainFmtPct(s.return)}</span>` +
       `<span class="thu-pnl">${trainFmtMoney(s.profit)}</span>` +
@@ -1801,7 +1806,12 @@
     S.train.round = null;
     S.train.holding = false;
     S.train.needLevels = false;
+    S.train.levelEditing = false;
+    S.train.levelMode = null;
     S.train.pendingTrade = null;
+    $("levelCancel").classList.add("hidden");
+    $("takeMinus").disabled = false;
+    $("stopMinus").disabled = false;
     S.current = { code: "", name: "双盲训练", date: chart.match_date, source: "train" };
     S.chartMode = "day";
     $("chartName").textContent = "双盲训练";
@@ -1823,13 +1833,29 @@
     updateRevealInfo();
   }
 
-  function trainNext() {
+  async function trainNext() {
     vib(18, $("trainNext"));
     if (!S.train.active || !S.chart) return;
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
+    if (S.train.levelEditing) { toast("请先确认或取消止盈止损调整"); return; }
     S.chart.nextDay();
     updateRevealInfo();
-    queueTrainReveal();
+    // 同步揭示进度；若盘中触及止盈/止损，服务端会自动成交
+    const r = await syncTrainReveal();
+    if (r && r.executed) {
+      const ex = r.executed;
+      if (r.session) S.train.session = r.session;
+      const idx = (S.train.chart.dates || []).indexOf(ex.date);
+      if (idx >= 0 && S.chart.setReveal) S.chart.setReveal(idx);
+      S.chart.setLevels(null);
+      S.chart.setMarkers(trainMarkers(S.train.chart, S.train.session.trades || []));
+      closeLevelEdit();
+      trainRecomputeLive();
+      updateRevealInfo();
+      await loadTrainHistory();
+      vib([30, 40, 30]);
+      toast(`${ex.kind === "take" ? "触及止盈" : "触及止损"} ${ex.price}，已自动卖出`);
+    }
     const st = S.chart.state();
     // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
     if (st && st.revealEnd >= st.last) trainEnd();
@@ -1857,7 +1883,7 @@
         startLevelEdit(last);
       } else {
         if (S.chart && S.chart.setLevels) S.chart.setLevels(null);
-        $("levelBar").classList.add("hidden");
+        closeLevelEdit();
         toast(`已平仓 @ ${st.date}`);
       }
     } catch (e) {
@@ -1873,7 +1899,12 @@
     if (!trade || !S.chart) return;
     const price = +trade.price;
     S.train.needLevels = true;
+    S.train.levelEditing = true;
+    S.train.levelMode = "new";
     S.train.pendingTrade = trade;
+    $("takeMinus").disabled = false;
+    $("stopMinus").disabled = false;
+    $("levelCancel").classList.add("hidden");
     S.chart.setLevels({
       buy: price,
       take: +(price * 1.1).toFixed(2),
@@ -1883,6 +1914,49 @@
     $("levelBar").classList.remove("hidden");
     updateLevelHint();
     updateRevealInfo();
+  }
+
+  // 持仓中随走势调整：两个价位都只能上移，不能下移
+  function openTrailEdit() {
+    const buy = (S.train.session && (S.train.session.trades || [])
+      .filter((t) => t.action === "buy").pop());
+    if (!buy || buy.take_profit == null || !S.chart) return;
+    if (!S.train.holding) { toast("当前空仓，无需调整"); return; }
+    S.train.pendingTrade = buy;
+    S.train.levelMode = "trail";
+    S.train.levelEditing = true;
+    S.train.needLevels = false;
+    $("takeMinus").disabled = true;   // 只能上移
+    $("stopMinus").disabled = true;
+    $("levelCancel").classList.remove("hidden");
+    S.chart.setLevels({ buy: +buy.price, take: +buy.take_profit,
+      stop: +buy.stop_loss, editable: false });
+    $("levelBar").classList.remove("hidden");
+    updateLevelHint();
+    updateRevealInfo();
+    toast("只能上移，不能下移");
+  }
+
+  function closeLevelEdit() {
+    S.train.levelEditing = false;
+    S.train.needLevels = false;
+    S.train.levelMode = null;
+    S.train.pendingTrade = null;
+    $("levelBar").classList.add("hidden");
+    $("levelCancel").classList.add("hidden");
+    $("takeMinus").disabled = false;
+    $("stopMinus").disabled = false;
+    updateRevealInfo();
+  }
+
+  function cancelLevelEdit() {
+    // 放弃未确认的调整，恢复图上原价位
+    const tr = S.train.pendingTrade;
+    if (tr && tr.take_profit != null && S.chart) {
+      S.chart.setLevels({ buy: +tr.price, take: +tr.take_profit,
+        stop: +tr.stop_loss, editable: false });
+    }
+    closeLevelEdit();
   }
 
   function updateLevelHint() {
@@ -1895,16 +1969,18 @@
   // 用加减按钮调价：每点一次按买入价的 1% 步进，可长按连续调整
   function adjustLevel(which, dir) {
     const lv = S.chart && S.chart.levels;
-    if (!lv || !S.train.needLevels) return;
+    if (!lv || !S.train.levelEditing) return;
+    const trail = S.train.levelMode === "trail";
+    if (trail && dir < 0) return;          // 只能上移
     const buy = +lv.buy || 0;
     const step = Math.max(0.01, +(buy * 0.01).toFixed(2));
     const cur = which === "take" ? +lv.take : +lv.stop;
     let next = +(cur + dir * step).toFixed(2);
     if (which === "take") {
-      next = Math.max(+(buy * 1.005).toFixed(2), next);
+      if (!trail) next = Math.max(+(buy * 1.005).toFixed(2), next);
       lv.take = next;
     } else {
-      next = Math.min(+(buy * 0.995).toFixed(2), Math.max(0.01, next));
+      if (!trail) next = Math.min(+(buy * 0.995).toFixed(2), Math.max(0.01, next));
       lv.stop = next;
     }
     S.chart.setLevels(lv);
@@ -1937,8 +2013,15 @@
     const price = +tr.price;
     const take = +lv.take;
     const stop = +lv.stop;
-    if (!(take > price)) { toast("止盈线必须在买入价上方"); return; }
-    if (!(stop < price)) { toast("止损线必须在买入价下方"); return; }
+    const trail = S.train.levelMode === "trail";
+    if (trail) {
+      if (tr.take_profit != null && take < +tr.take_profit) { toast("止盈位只能上移，不能下移"); return; }
+      if (tr.stop_loss != null && stop < +tr.stop_loss) { toast("止损位只能上移，不能下移"); return; }
+    } else {
+      if (!(take > price)) { toast("止盈线必须在买入价上方"); return; }
+      if (!(stop < price)) { toast("止损线必须在买入价下方"); return; }
+    }
+    if (stop >= take) { toast("止损价必须低于止盈价"); return; }
     $("levelConfirm").disabled = true;
     try {
       await api("/api/train/levels", {
@@ -1952,10 +2035,7 @@
       lv.stop = tr.stop_loss;
       lv.editable = false;
       S.chart.setLevels(lv);
-      S.train.needLevels = false;
-      S.train.pendingTrade = null;
-      $("levelBar").classList.add("hidden");
-      updateRevealInfo();
+      closeLevelEdit();
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "设置失败");
     } finally {
@@ -2125,14 +2205,7 @@
     loadChart();
   }
 
-  // 揭示进度防抖同步，保证历史/总战绩里的浮动盈亏与图上一致
-  let revealTimer = null;
-  function queueTrainReveal() {
-    if (revealTimer) clearTimeout(revealTimer);
-    revealTimer = setTimeout(() => { syncTrainReveal(); }, 400);
-  }
-
-  // 离开图表面板时把揭示进度同步给服务端，历史里的浮动盈亏才准确
+  // 同步揭示进度，让持仓浮盈与图上一致；若触及止盈止损会返回自动成交结果
   function syncTrainReveal() {
     try {
       if (!S.train.active || !S.train.session || !S.chart) return null;
@@ -2384,9 +2457,10 @@
       $("revealInfo").textContent =
         `训练 · 起点 ${st.matchDate} · 已揭示到 ${st.date} · ` +
         `第 ${st.revealEnd - st.matchIdx} / ${st.last - st.matchIdx} 日` +
-        (S.train.needLevels ? " · 请先设置止盈止损" : "");
+        (S.train.needLevels ? " · 请先设置止盈止损" :
+          (S.train.levelEditing ? " · 调整中：只能上移" : ""));
       const tn = $("trainNext");
-      if (tn) tn.disabled = st.revealEnd >= st.last || S.train.needLevels;
+      if (tn) tn.disabled = st.revealEnd >= st.last || S.train.needLevels || S.train.levelEditing;
       trainRecomputeLive();
       return;
     }
@@ -3212,6 +3286,8 @@
     $("trQuit").addEventListener("click", trainQuit);
     $("trNext").addEventListener("click", trainNextRound);
     $("levelConfirm").addEventListener("click", () => { vib(20, $("levelConfirm")); confirmLevels(); });
+    $("levelCancel").addEventListener("click", cancelLevelEdit);
+    $("btnLevelEdit").addEventListener("click", openTrailEdit);
     bindStepper("takeMinus", () => adjustLevel("take", -1));
     bindStepper("takePlus", () => adjustLevel("take", 1));
     bindStepper("stopMinus", () => adjustLevel("stop", -1));

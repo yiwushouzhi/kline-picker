@@ -201,6 +201,18 @@
       this._emitBar();
     }
 
+    // 把揭示位置设置到指定K线（自动成交后停在成交日）
+    setReveal(idx) {
+      if (!this.data || this.mode !== "day") return;
+      const n = this.data.dates.length;
+      this.revealEnd = Math.max(this.matchIdx, Math.min(n - 1, idx));
+      this.selected = this.revealEnd;
+      if (this.left > this.revealEnd) this.left = Math.max(0, this.revealEnd + 1 - this.visible);
+      this._clamp();
+      this.draw();
+      this._emitBar();
+    }
+
     reset() {
       if (!this.data) return;
       if (this.mode !== "day") {

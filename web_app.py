@@ -494,6 +494,55 @@ def _train_stats(session: dict) -> dict:
     }
 
 
+def _train_auto_execute(session: dict, old_idx: int, new_idx: int):
+    """新揭示的K线逐根检查：盘中触及止损/止盈即按该价位成交。
+
+    同一根K线两者都触及时按止损优先（保守）；跳空则按开盘价成交。
+    """
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    open_p = _train_stats(session).get("open_position")
+    if not open_p:
+        return None
+    trade = next((t for t in session.get("trades") or []
+                  if t.get("id") == open_p.get("id")), None)
+    if trade is None:
+        return None
+    take = trade.get("take_profit")
+    stop = trade.get("stop_loss")
+    if take is None and stop is None:
+        return None
+    for i in range(old_idx + 1, new_idx + 1):
+        if i >= len(dates):
+            break
+        o = chart["open"][i]
+        h = chart["high"][i]
+        lo = chart["low"][i]
+        if o is None or h is None or lo is None:
+            continue
+        hit = None
+        if stop is not None and float(lo) <= float(stop):
+            px = min(float(o), float(stop))
+            hit = ("stop", px)
+        elif take is not None and float(h) >= float(take):
+            px = max(float(o), float(take))
+            hit = ("take", px)
+        if hit:
+            kind, price = hit
+            session.setdefault("trades", []).append({
+                "id": f"{trade['id']}-AUTO",
+                "action": "sell",
+                "date": dates[i],
+                "price": round(price, 3),
+                "ts": time.time(),
+                "auto": kind,
+            })
+            chart["reveal_end"] = i
+            return {"kind": kind, "date": dates[i],
+                    "price": round(price, 3), "trade_id": trade["id"]}
+    return None
+
+
 def _train_rounds(session: dict) -> list:
     """把一次训练拆成「每一笔建仓」的记录，供历史列表使用。"""
     st = _train_stats(session)
@@ -2594,9 +2643,19 @@ class Handler(BaseHTTPRequestHandler):
                     if n:
                         last = n - 1
                         cur = int(chart.get("reveal_end") or 0)
-                        chart["reveal_end"] = min(last, max(cur, reveal_end))
+                        new = min(last, max(cur, reveal_end))
+                        chart["reveal_end"] = new
+                        executed = None
+                        if s.get("status") != "ended" and new > cur:
+                            executed = _train_auto_execute(s, cur, new)
+                        _write_train_raw(raw)
+                        out = {"ok": True, "executed": executed}
+                        if executed:
+                            out["session"] = _train_session_public(
+                                s, include_chart=False)["session"]
+                        return self._json(out)
                     _write_train_raw(raw)
-                    return self._json({"ok": True})
+                    return self._json({"ok": True, "executed": None})
             return self._err(404, "训练记录不存在")
 
     def _train_levels(self, body: dict):
@@ -2629,10 +2688,25 @@ class Handler(BaseHTTPRequestHandler):
             if trade is None:
                 return self._err(404, "建仓记录不存在")
             price = float(trade.get("price") or 0)
-            if take <= price:
-                return self._err(400, "止盈价必须高于买入价")
-            if stop >= price:
-                return self._err(400, "止损价必须低于买入价")
+            open_pos = _train_stats(session).get("open_position")
+            if not open_pos or open_pos.get("id") != tid:
+                return self._err(400, "该笔建仓已平仓，无需再设置")
+            old_take = trade.get("take_profit")
+            old_stop = trade.get("stop_loss")
+            if old_take is None and old_stop is None:
+                # 首次设置：止损 < 买入价 < 止盈
+                if take <= price:
+                    return self._err(400, "止盈价必须高于买入价")
+                if stop >= price:
+                    return self._err(400, "止损价必须低于买入价")
+            else:
+                # 之后随走势调整：两个价位都只能上移，不能下移
+                if old_take is not None and take < float(old_take) - 1e-9:
+                    return self._err(400, "止盈位只能上移，不能下移")
+                if old_stop is not None and stop < float(old_stop) - 1e-9:
+                    return self._err(400, "止损位只能上移，不能下移")
+            if stop >= take:
+                return self._err(400, "止损价必须低于止盈价")
             trade["take_profit"] = round(take, 3)
             trade["stop_loss"] = round(stop, 3)
             _write_train_raw(raw)
