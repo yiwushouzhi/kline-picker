@@ -1744,6 +1744,7 @@
     const sess = resp.session;
     const chart = resp.chart;
     S.train.active = true;
+    $("btnTrainEnd").textContent = "结束并揭晓";
     S.train.session = sess;
     S.train.chart = chart;
     S.train.round = null;
@@ -1913,6 +1914,11 @@
 
   async function trainEnd() {
     if (!S.train.session || S.train.ending) return;
+    // 已结束的局：不再调接口，直接重开本局结算弹窗
+    if (S.train.session.status === "ended") {
+      showTrainResult(S.train.session);
+      return;
+    }
     S.train.ending = true;
     try {
       const resp = await api("/api/train/end", {
@@ -1938,6 +1944,7 @@
       document.getElementById("chartModes")?.classList.remove("hidden");
       updateRevealInfo();
       await loadTrainHistory();
+      $("btnTrainEnd").textContent = "本局战绩";
       showTrainResult(sess);
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "结束失败");
@@ -2015,6 +2022,7 @@
       S.train.session = sess;
       S.train.chart = chart;
       S.train.round = row;
+      $("btnTrainEnd").textContent = sess.status === "ended" ? "本局战绩" : "结束并揭晓";
       S.current = { code: sess.code || "", name: sess.name || "双盲训练",
         date: row.buy_date || chart.match_date, source: "train" };
       S.chartMode = "day";
