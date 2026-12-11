@@ -70,7 +70,7 @@
       session: null,        // 当前训练会话（含 stats/trades）
       chart: null,          // 当前训练图表数据（脱敏，含 close 数组）
       holding: false,
-      history: [],
+      rounds: [],
       meta: {},
     },
   };
@@ -1587,8 +1587,9 @@
     }
     try {
       const resp = await api("/api/train/sessions");
-      S.train.history = resp.sessions || [];
+      S.train.rounds = resp.rounds || [];
       if (!$("trainPreBars").value) $("trainPreBars").value = resp.pre_bars_default || 60;
+      if (!$("trainFwd").value) $("trainFwd").value = resp.forward_default || 120;
       if (!$("trainBase").value) $("trainBase").value = resp.base_default || 100000;
       renderTrainHistory();
       $("trainStatus").textContent = "";
@@ -1599,33 +1600,30 @@
 
   function renderTrainHistory() {
     const list = $("trainHistory");
-    const items = S.train.history || [];
+    const items = S.train.rounds || [];
     $("trainHistCount").textContent = items.length;
     if (!items.length) {
-      list.innerHTML = '<div class="row"><div class="muted">还没有训练记录，配置好参数后点"开始训练"。</div></div>';
+      list.innerHTML = '<div class="row"><div class="muted">还没有建仓记录，配置好参数后点"开始训练"。</div></div>';
       return;
     }
-    list.innerHTML = items.map((s) => {
-      const ended = s.status === "ended";
-      const name = ended ? (s.name || s.code || "—") : "未揭晓";
-      const code = ended ? (s.code || "") : "";
-      const rc = (s.return || 0) >= 0 ? "pos" : "neg";
-      const badge = ended ? '<span class="badge over">已结束</span>' : '<span class="badge">进行中</span>';
-      return `<div class="row" data-sid="${s.id}">
-        <div class="row-title">
-          <span class="rc">${name}</span>
-          ${code ? `<span class="rc-code">${code}</span>` : ""}
-          ${badge}
-        </div>
-        <div class="row-sub">
-          <span>${s.id}</span><span>· 起点 ${s.start_date}</span>
-          <span>· 胜率 ${(s.winrate || 0).toFixed(1)}%</span>
+    list.innerHTML = items.slice(0, MAX_RENDER_ROWS).map((r) => {
+      const holding = r.status === "holding";
+      const rc = (r.ret || 0) >= 0 ? "pos" : "neg";
+      const tag = r.name ? `${r.name} ${r.code || ""}`.trim() : "未揭晓";
+      const buy = `买 ${r.buy_date} @${r.buy_price}`;
+      const sell = holding ? "持仓中" : `卖 ${r.sell_date} @${r.sell_price}`;
+      return `<div class="row train-row" data-rid="${r.id}">
+        <div class="row-body">
+          <div class="row-title">
+            <span class="rc">${r.id}</span>
+            <span class="badge${holding ? "" : " over"}">${holding ? "持仓中" : "已平仓"}</span>
+          </div>
+          <div class="row-sub"><span>${tag}</span><span>· ${buy}</span><span>· ${sell}</span></div>
         </div>
         <div class="row-end">
-          <span class="${rc}">${trainFmtPct(s.return || 0)}</span>
-          <span class="muted small">${trainFmtMoney(s.profit || 0)}</span>
+          <span class="${rc}">${trainFmtPct(r.ret || 0)}</span>
+          <span class="muted small">${trainFmtMoney(r.pnl || 0)}</span>
         </div>
-        <span class="row-del" data-del="${s.id}">删</span>
       </div>`;
     }).join("");
   }
@@ -1644,6 +1642,7 @@
           pool: trainReadPool(),
           date_start: dateStart, date_end: dateEnd,
           pre_bars: +$("trainPreBars").value || 60,
+          forward_bars: +$("trainFwd").value || 120,
           base: +$("trainBase").value || 100000,
         }),
       });
@@ -1657,12 +1656,28 @@
     }
   }
 
+  function vib(ms) {
+    try { if (navigator.vibrate) navigator.vibrate(ms); } catch (e) { /* 忽略 */ }
+  }
+
+  // 把成交流水映射成图上标记
+  function trainMarkers(chart, trades) {
+    const dates = (chart && chart.dates) || [];
+    const out = [];
+    for (const t of trades || []) {
+      const i = dates.indexOf(t.date);
+      if (i >= 0) out.push({ idx: i, price: t.price, type: t.action });
+    }
+    return out;
+  }
+
   function openTrainChart(resp) {
     const sess = resp.session;
     const chart = resp.chart;
     S.train.active = true;
     S.train.session = sess;
     S.train.chart = chart;
+    S.train.round = null;
     S.train.holding = false;
     S.current = { code: "", name: "双盲训练", date: chart.match_date, source: "train" };
     S.chartMode = "day";
@@ -1675,6 +1690,7 @@
     if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
     S.chart.setOptions(chartOptions());
     S.chart.setData(chart);
+    S.chart.setMarkers([]);
     renderLegend(chart.mas);
     document.getElementById("ratingBar")?.classList.add("hidden");
     document.getElementById("chartModes")?.classList.add("hidden");
@@ -1701,6 +1717,9 @@
         body: JSON.stringify({ session_id: S.train.session.id, action, date: st.date, reveal_end: st.revealEnd }),
       });
       S.train.session = resp.session;
+      // 触感反馈 + 图上打标
+      vib(action === "buy" ? 35 : [25, 45, 25]);
+      S.chart.setMarkers(trainMarkers(S.train.chart, S.train.session.trades));
       trainRecomputeLive();
       await loadTrainHistory();
       toast(action === "buy" ? `已建仓 @ ${st.date}` : `已平仓 @ ${st.date}`);
@@ -1727,6 +1746,7 @@
       $("chartCode").textContent = `${sess.code || ""} · 起点 ${sess.start_date}`;
       if (resp.chart && S.chart) {
         S.chart.setData(resp.chart);
+        S.chart.setMarkers(trainMarkers(resp.chart, sess.trades));
         renderLegend(resp.chart.mas);
       }
       $("trainBar").classList.add("hidden");
@@ -1742,45 +1762,43 @@
     }
   }
 
-  async function openTrainHistoryView(id) {
+  async function openTrainRound(rid) {
     try {
-      const resp = await api("/api/train/session?id=" + encodeURIComponent(id));
-      const sess = resp.session;
-      const chart = resp.chart;
+      const resp = await api("/api/train/round?id=" + encodeURIComponent(rid));
+      const sess = resp.session || {};
+      const chart = resp.chart || {};
+      const row = resp.round || {};
       S.train.active = false;
       S.train.session = sess;
-      S.current = { code: sess.code || "", name: sess.name || sess.id,
-        date: sess.start_date, source: "train" };
+      S.train.chart = chart;
+      S.train.round = row;
+      S.current = { code: sess.code || "", name: sess.name || "双盲训练",
+        date: row.buy_date || chart.match_date, source: "train" };
       S.chartMode = "day";
-      $("chartName").textContent = sess.name || sess.id;
-      $("chartCode").textContent = `${sess.code || ""} · 起点 ${sess.start_date}`;
+      $("chartName").textContent = sess.name || "双盲训练";
+      const tail = row.status === "holding"
+        ? `买 ${row.buy_date} · 持仓中`
+        : `买 ${row.buy_date} · 卖 ${row.sell_date}`;
+      $("chartCode").textContent = `${rid} · ${tail}`;
       $("chartSheet").classList.remove("hidden");
-      $("ohlcBar").textContent = "训练历史回放";
+      $("ohlcBar").textContent = chart.markers && chart.markers.length > 1
+        ? "已标出建仓与卖出K线，可缩放查看细节"
+        : "已标出建仓K线，可缩放查看细节";
       $("revealInfo").textContent = "";
       $("chartLandscape").textContent = "横屏";
       if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
       S.chart.setOptions(chartOptions());
       S.chart.setData(chart);
       renderLegend(chart.mas);
+      document.getElementById("ratingBar")?.classList.add("hidden");
       document.getElementById("chartModes")?.classList.remove("hidden");
       $("trainBar").classList.add("hidden");
       $("trainHud").classList.add("hidden");
+      $("chartActions").classList.remove("hidden");
       requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
       updateRevealInfo();
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "加载失败");
-    }
-  }
-
-  async function deleteTrainSession(id) {
-    try {
-      await api("/api/train/delete", {
-        method: "POST", body: JSON.stringify({ session_id: id }),
-      });
-      await loadTrainHistory();
-      toast("已删除");
-    } catch (e) {
-      if (!(e instanceof AuthError)) toast(e.message || "删除失败");
     }
   }
 
@@ -1813,6 +1831,7 @@
     }
     $("chartSheet").classList.add("hidden");
     S.current = null;
+    if (S.chart) S.chart.setMarkers([]);
     if (S.train.active) {
       S.train.active = false;
       $("trainBar").classList.add("hidden");
@@ -2046,9 +2065,15 @@
       return;
     }
     $("chartActions").classList.remove("hidden");
-    $("revealInfo").textContent =
-      `命中日 ${st.matchDate} · 已揭示到 ${st.date} · ` +
-      `命中后第 ${st.revealEnd - st.matchIdx} 根（共 ${st.last - st.matchIdx} 根）`;
+    if (S.current && S.current.source === "train") {
+      $("revealInfo").textContent =
+        `建仓日 ${st.matchDate} · 已揭示到 ${st.date} · ` +
+        `第 ${st.revealEnd - st.matchIdx} / ${st.last - st.matchIdx} 根`;
+    } else {
+      $("revealInfo").textContent =
+        `命中日 ${st.matchDate} · 已揭示到 ${st.date} · ` +
+        `命中后第 ${st.revealEnd - st.matchIdx} 根（共 ${st.last - st.matchIdx} 根）`;
+    }
     const prev = document.querySelector('.chart-actions [data-act="prev"]');
     const next = document.querySelector('.chart-actions [data-act="next"]');
     if (prev) prev.disabled = st.revealEnd <= st.matchIdx;
@@ -2822,10 +2847,8 @@
     $("trainSell").addEventListener("click", trainSell);
     $("trainNext").addEventListener("click", trainNext);
     $("trainHistory").addEventListener("click", (e) => {
-      const del = e.target.closest("[data-del]");
-      if (del) { deleteTrainSession(del.dataset.del); return; }
-      const row = e.target.closest(".row[data-sid]");
-      if (row) openTrainHistoryView(row.dataset.sid);
+      const row = e.target.closest(".row[data-rid]");
+      if (row) openTrainRound(row.dataset.rid);
     });
 
     $("presetSel").addEventListener("change", onPresetSelected);

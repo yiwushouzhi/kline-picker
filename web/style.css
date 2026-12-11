@@ -174,7 +174,7 @@ main {
   font-size: 14px;
 }
 .field-row { display: flex; align-items: center; gap: 10px; }
-.field-row label { flex: none; width: 62px; color: var(--muted); font-size: 13px; }
+.field-row label { flex: none; width: 62px; color: var(--muted); font-size: 13px; white-space: nowrap; }
 .field-row input, .field-row select {
   flex: 1;
   min-width: 0;
@@ -462,6 +462,9 @@ textarea {
 .train-stats .ts-cell span { font-size: 11px; color: var(--muted); }
 
 /* 训练历史行 */
+.row.train-row { align-items: flex-start; }
+.row.train-row .row-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.row.train-row .row-title { flex: none; }
 .row .row-title { display: flex; align-items: center; gap: 6px; flex: 1; min-width: 0; }
 .row .row-title .rc { font-size: 14.5px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .row .row-title .rc-code { font-size: 11.5px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -470,7 +473,10 @@ textarea {
 .row .row-end .small { font-size: 11px; }
 .row .row-del { flex: none; font-size: 11px; color: var(--muted); padding: 4px 6px; border-radius: 6px; }
 .row .row-del:active { background: var(--panel-2); color: var(--up); }
-.row-title .badge { font-size: 10.5px; padding: 1px 5px; border-radius: 4px; background: var(--panel-2); color: var(--gold); }
+.row-title .badge {
+  flex: none; white-space: nowrap; font-size: 10.5px; padding: 1px 5px;
+  border-radius: 4px; background: var(--panel-2); color: var(--gold);
+}
 .row-title .badge.over { color: var(--muted); }
 .pos { color: var(--up); }
 .neg { color: var(--down); }
@@ -609,6 +615,8 @@ textarea.short { min-height: 76px; }
 textarea.tall { min-height: 220px; }
 .row2 { display: flex; gap: 8px; }
 .row2 > button { flex: 1; }
+.row2 > .field-row { flex: 1; min-width: 0; gap: 8px; }
+.row2 > .field-row label { width: auto; min-width: 0; }
 .ghost {
   background: var(--panel-2);
   border: 1px solid var(--line);

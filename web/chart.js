@@ -91,6 +91,7 @@
     setData(d) {
       this.mode = "day";
       this.data = d;
+      this.markers = d.markers || [];
       this.matchIdx = d.match_idx || 0;
       this.revealEnd = d.reveal_end == null ? d.dates.length - 1 : d.reveal_end;
       this.visible = Math.min(80, Math.max(MIN_BARS, this.revealEnd + 1));
@@ -119,6 +120,11 @@
       this._clamp();
       this.draw();
       this._emitBar();
+    }
+
+    setMarkers(list) {
+      this.markers = list || [];
+      this.draw();
     }
 
     nextDay() {
@@ -532,6 +538,50 @@
         ctx.textAlign = "left";
         ctx.textBaseline = "middle";
         ctx.fillText(label, lx + 4, padT + 19);
+      }
+
+      // 买卖标记：建仓/卖出K线三角标 + 价格虚线
+      if (this.markers && this.markers.length) {
+        for (const m of this.markers) {
+          const i = m.idx;
+          if (i == null || i < i0 || i > i1 || m.price == null) continue;
+          const buy = m.type === "buy";
+          const color = buy ? this.opts.up : this.opts.down;
+          const mx = x(i);
+          const mpy = Math.max(padT, Math.min(padT + priceH, y(m.price))) + 0.5;
+          ctx.save();
+          ctx.setLineDash([3, 3]);
+          ctx.strokeStyle = color + "aa";
+          ctx.lineWidth = 1;
+          ctx.beginPath();
+          ctx.moveTo(mx, mpy);
+          ctx.lineTo(padL + plotW, mpy);
+          ctx.stroke();
+          ctx.restore();
+          // 三角标：建仓在下方朝上，卖出在上方朝下（贴边时收进绘图区）
+          const baseY = buy ? y(d.low[i]) : y(d.high[i]);
+          const tipY = buy
+            ? Math.min(padT + priceH - 22, baseY + 16)
+            : Math.max(padT + 22, baseY - 16);
+          ctx.fillStyle = color;
+          ctx.beginPath();
+          if (buy) {
+            ctx.moveTo(mx, tipY);
+            ctx.lineTo(mx - 6, tipY + 9);
+            ctx.lineTo(mx + 6, tipY + 9);
+          } else {
+            ctx.moveTo(mx, tipY);
+            ctx.lineTo(mx - 6, tipY - 9);
+            ctx.lineTo(mx + 6, tipY - 9);
+          }
+          ctx.closePath();
+          ctx.fill();
+          ctx.font = "10px -apple-system, sans-serif";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillStyle = color;
+          ctx.fillText(buy ? "买" : "卖", mx, buy ? tipY + 20 : tipY - 20);
+        }
       }
 
       if (this.selected >= i0 && this.selected <= i1) {
