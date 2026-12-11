@@ -1620,16 +1620,28 @@
     }
   }
 
+  const TRAIN_HIST_PAGE = 10;   // 训练历史每页条数
+
   function renderTrainHistory() {
     const list = $("trainHistory");
     const items = S.train.rounds || [];
     $("trainHistCount").textContent = items.length;
     renderTrainOverall(items);
+    const pages = Math.max(1, Math.ceil(items.length / TRAIN_HIST_PAGE));
+    let page = S.train.histPage || 1;
+    if (page > pages) page = pages;
+    if (page < 1) page = 1;
+    S.train.histPage = page;
+    $("trainHistPager").classList.toggle("hidden", items.length <= TRAIN_HIST_PAGE);
+    $("histPageInfo").textContent = `${page} / ${pages}`;
+    $("histPrev").disabled = page <= 1;
+    $("histNext").disabled = page >= pages;
     if (!items.length) {
       list.innerHTML = '<div class="row"><div class="muted">还没有建仓记录，配置好参数后点"开始训练"。</div></div>';
       return;
     }
-    list.innerHTML = items.slice(0, MAX_RENDER_ROWS).map((r) => {
+    const slice = items.slice((page - 1) * TRAIN_HIST_PAGE, page * TRAIN_HIST_PAGE);
+    list.innerHTML = slice.map((r) => {
       const holding = r.status === "holding";
       const rc = (r.ret || 0) >= 0 ? "pos" : "neg";
       const tag = r.name ? `${r.name} ${r.code || ""}`.trim() : "未揭晓";
@@ -1662,25 +1674,6 @@
     $("trainCapitalSub").textContent = active
       ? `进行中 ${active.id} · 当前 ${trainFmtCapital(active.equity)}，结束后结转`
       : `共 ${list.length} 局 · 每局盈亏自动结转到下一局`;
-    const box = $("trainSessions");
-    if (!list.length) {
-      box.innerHTML = '<div class="row"><div class="muted">还没有训练局。</div></div>';
-      return;
-    }
-    box.innerHTML = list.slice(0, 30).map((s) => {
-      const pc = (s.profit || 0) >= 0 ? "pos" : "neg";
-      const tag = s.status === "ended" ? (s.name || s.code || "已揭晓") : "进行中";
-      return `<div class="row">
-        <div class="row-body">
-          <div class="row-title"><span class="rc">${s.id}</span>
-            <span class="badge${s.status === "ended" ? " over" : ""}">${tag}</span></div>
-          <div class="row-sub"><span>${s.start_date || ""}</span>
-            <span>· ${trainFmtCapital(s.base)} → ${trainFmtCapital(s.equity)}</span></div>
-        </div>
-        <div class="row-end"><span class="${pc}">${trainFmtPct(s.return || 0)}</span>
-          <span class="muted small">${trainFmtMoney(s.profit || 0)}</span></div>
-      </div>`;
-    }).join("");
   }
 
   async function resetTrainCapital() {
@@ -3203,6 +3196,14 @@
     $("btnTrainStart").addEventListener("click", startTraining);
     $("btnTrainRefresh").addEventListener("click", () => loadTrainHistory().catch(() => {}));
     $("btnTrainReset").addEventListener("click", resetTrainCapital);
+    $("histPrev").addEventListener("click", () => {
+      S.train.histPage = (S.train.histPage || 1) - 1;
+      renderTrainHistory();
+    });
+    $("histNext").addEventListener("click", () => {
+      S.train.histPage = (S.train.histPage || 1) + 1;
+      renderTrainHistory();
+    });
     $("btnTrainEnd").addEventListener("click", trainEnd);
     $("trainBuy").addEventListener("click", trainBuy);
     $("trainSell").addEventListener("click", trainSell);

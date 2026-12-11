@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261211n">
+<link rel="stylesheet" href="/static/style.css?v=20261211o">
 </head>
 <body class="theme-dark density-normal">
 
@@ -217,15 +217,17 @@
           <span id="trainCapitalSub" class="muted small">每局盈亏自动结转到下一局</span>
         </div>
       </div>
-      <div class="list-head"><span>每局资金</span></div>
-      <div id="trainSessions" class="list"></div>
-
       <div class="list-head">
         <span>训练历史 <b id="trainHistCount">0</b></span>
         <button id="btnTrainRefresh" class="link">刷新</button>
       </div>
       <div id="trainOverall" class="train-stats"></div>
       <div id="trainHistory" class="list"></div>
+      <div id="trainHistPager" class="pager hidden">
+        <button id="histPrev" class="link">上一页</button>
+        <span id="histPageInfo" class="muted small">1 / 1</span>
+        <button id="histNext" class="link">下一页</button>
+      </div>
     </section>
 
     <!-- AI 统计 -->
@@ -543,7 +545,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261211n"></script>
-<script src="/static/app.js?v=20261211n"></script>
+<script src="/static/chart.js?v=20261211o"></script>
+<script src="/static/app.js?v=20261211o"></script>
 </body>
 </html>
