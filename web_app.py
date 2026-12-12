@@ -18,6 +18,7 @@ import json
 import math
 import mimetypes
 import os
+import pickle
 import secrets
 import threading
 import time
@@ -577,10 +578,10 @@ def _train_meta(raw):
     if not isinstance(raw, dict):
         return None
     out = {}
-    for k in ("type", "trend"):
+    for k, limit in (("type", 24), ("trend", 24), ("risk", 200)):
         v = raw.get(k)
         if isinstance(v, str) and v.strip():
-            out[k] = v.strip()[:24]
+            out[k] = v.strip()[:limit]
     for k in ("rr", "winrate"):
         v = raw.get(k)
         try:
@@ -1615,7 +1616,7 @@ _overlay_cache: dict[str, object] = {}
 _overlay_lock = threading.Lock()
 
 
-def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
+def _fetch_secid_kline_em(code: str, secid: str, beg: str, end: str):
     """指数/板块日K：直连东财，避开备用源对指数代码的误判。"""
     params = {
         "secid": secid,
@@ -1646,6 +1647,83 @@ def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
         if attempt == 0:
             time.sleep(0.4)
     return None
+
+
+def _fetch_secid_kline_sina(code: str, secid: str):
+    """指数日K备用源：新浪 scale=240（约近4年），东财限流时兜底。"""
+    parts = secid.split(".")
+    if len(parts) != 2 or parts[0] not in ("0", "1"):
+        return None
+    symbol = ("sh" if parts[0] == "1" else "sz") + parts[1]
+    params = {"symbol": symbol, "scale": 240, "ma": "no", "datalen": "1023"}
+    try:
+        text = data._session().get(data._SINA_MIN_URL, params=params,
+                                   headers=data._HEADERS,
+                                   timeout=(5, 12)).text
+        rows = json.loads(text)
+    except Exception:  # noqa: BLE001
+        return None
+    if not isinstance(rows, list) or not rows:
+        return None
+    out = []
+    for r in rows:
+        try:
+            day = str(r.get("day", ""))[:10]
+            if len(day) != 10:
+                continue
+            out.append({"date": day,
+                        "open": float(r.get("open", 0)),
+                        "close": float(r.get("close", 0)),
+                        "high": float(r.get("high", 0)),
+                        "low": float(r.get("low", 0)),
+                        "volume": float(r.get("volume", 0))})
+        except (TypeError, ValueError):
+            continue
+    if not out:
+        return None
+    df = pd.DataFrame(out)
+    df["amount"] = float("nan")
+    df.attrs["source"] = "sina"
+    return df.reset_index(drop=True)
+
+
+def _overlay_disk_path(secid: str) -> str:
+    return os.path.join(data.CACHE_DIR,
+                        "overlay_" + secid.replace(".", "_") + ".pkl")
+
+
+def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
+    """指数/板块日K：东财优先 → 新浪兜底（仅指数）→ 磁盘旧缓存。
+
+    东财经常对服务器 IP 限流断连，叠加不能因为没有备用源就静默失效。
+    """
+    path = _overlay_disk_path(secid)
+    cached = None
+    try:
+        if os.path.exists(path):
+            with open(path, "rb") as f:
+                cached = pickle.load(f)
+    except Exception:  # noqa: BLE001
+        cached = None
+    if cached is not None and not cached.empty:
+        last_day = str(cached["date"].iloc[-1])[:10]
+        if last_day >= (datetime.now() - timedelta(days=4)).strftime("%Y-%m-%d"):
+            return cached
+    df = _fetch_secid_kline_em(code, secid, beg, end)
+    if df is None or df.empty:
+        df = _fetch_secid_kline_sina(code, secid)
+    if df is not None and not df.empty:
+        if cached is not None and not cached.empty:
+            df = (pd.concat([cached, df], ignore_index=True, sort=False)
+                  .drop_duplicates(subset=["date"], keep="last")
+                  .sort_values("date").reset_index(drop=True))
+        try:
+            with open(path, "wb") as f:
+                pickle.dump(df, f)
+        except Exception:  # noqa: BLE001
+            pass
+        return df
+    return cached   # 联网全失败：用旧缓存，叠加仍可用
 
 
 def _parse_mas(raw: str) -> list[int]:
@@ -1775,6 +1853,8 @@ def _kline_payload(code: str, name: str, date: str,
         ov = _overlay_payload(overlay, dates)
         if ov:
             out["overlay"] = ov
+        else:
+            out["overlay_error"] = overlay.get("name") or overlay.get("code")
     ttl = 120 if date >= datetime.now().strftime("%Y-%m-%d") else 1800
     with _PAYLOAD_LOCK:
         if len(_PAYLOAD_CACHE) > 80:

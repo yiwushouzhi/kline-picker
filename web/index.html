@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261213a">
+<link rel="stylesheet" href="/static/style.css?v=20261213b">
 </head>
 <body class="theme-dark density-normal">
 
@@ -525,6 +525,17 @@
         </datalist>
       </div>
       <div class="meta-row">
+        <span class="meta-name">风险内容</span>
+        <input id="metaRisk" list="metaRiskList" autocomplete="off" placeholder="选择或填写">
+        <datalist id="metaRiskList">
+          <option value="大盘走弱，系统性风险"></option>
+          <option value="高位放量，追高风险"></option>
+          <option value="业绩或利空未消化"></option>
+          <option value="流动性差，滑点风险"></option>
+          <option value="破位下行，趋势风险"></option>
+        </datalist>
+      </div>
+      <div class="meta-row">
         <span class="meta-name">盈亏比</span>
         <input id="metaRR" type="number" inputmode="decimal" min="0.1" step="0.1" placeholder="如 3">
         <span class="meta-name">胜率</span>
@@ -627,7 +638,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261213a"></script>
-<script src="/static/app.js?v=20261213a"></script>
+<script src="/static/chart.js?v=20261213b"></script>
+<script src="/static/app.js?v=20261213b"></script>
 </body>
 </html>

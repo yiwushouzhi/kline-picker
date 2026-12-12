@@ -1630,6 +1630,7 @@
     if (m.trend) parts.push(m.trend);
     if (m.rr != null && m.rr !== "") parts.push("盈亏比 " + m.rr);
     if (m.winrate != null && m.winrate !== "") parts.push("胜率 " + m.winrate + "%");
+    if (m.risk) parts.push("风险 " + m.risk);
     return parts.join(" · ");
   }
   // 资金总量不带正负号
@@ -2139,6 +2140,7 @@
     $("metaTrend").value = d.trend || "";
     $("metaRR").value = d.rr || "";
     $("metaWR").value = d.wr || "";
+    $("metaRisk").value = d.risk || "";
     $("metaOk").textContent = mode === "order" ? "挂单" : "确认买入";
     $("buyMetaBar").classList.remove("hidden");
     updateRevealInfo();
@@ -2159,12 +2161,14 @@
     const wrRaw = $("metaWR").value;
     const rr = Number(rrRaw);
     const wr = Number(wrRaw);
+    const risk = ($("metaRisk").value || "").trim();
     if (!type) { toast("请先选择或填写买点类型"); return null; }
     if (!trend) { toast("请先选择或填写前期走势"); return null; }
     if (rrRaw === "" || !(rr > 0)) { toast("请填写盈亏比，例如 3"); return null; }
     if (wrRaw === "" || !(wr >= 0 && wr <= 100)) { toast("请填写胜率 0-100"); return null; }
-    S.train.metaDraft = { type, trend, rr: String(rr), wr: String(wr) };
-    return { type, trend, rr, winrate: wr };
+    if (!risk) { toast("请先填写风险内容"); return null; }
+    S.train.metaDraft = { type, trend, rr: String(rr), wr: String(wr), risk };
+    return { type, trend, rr, winrate: wr, risk };
   }
 
   async function confirmBuyMeta() {
@@ -2737,6 +2741,7 @@
     S.chart.setOptions(chartOptions());
     S.chart.setData(d);
     renderLegend(d.mas, d.overlay);
+    if (d.overlay_error) toast(`叠加 ${d.overlay_error} 数据获取失败`);
     updateRevealInfo();
   }
 
