@@ -494,6 +494,32 @@ def _train_stats(session: dict) -> dict:
     }
 
 
+def _train_curve_step(cap: float, r: dict):
+    """按一笔建仓更新资金：已平仓用成交价，未平仓用当前浮动收益。"""
+    try:
+        buy = float(r.get("buy_price") or 0)
+    except (TypeError, ValueError):
+        buy = 0.0
+    if buy <= 0:
+        return None
+    if r.get("status") == "closed" and r.get("sell_price"):
+        try:
+            return cap * float(r["sell_price"]) / buy
+        except (TypeError, ValueError):
+            return None
+    try:
+        return cap * (1 + float(r.get("ret") or 0) / 100.0)
+    except (TypeError, ValueError):
+        return None
+
+
+def _train_curve_label(r: dict) -> str:
+    label = r.get("sell_date") or r.get("buy_date") or ""
+    if r.get("status") == "holding":
+        label += "（持仓中）"
+    return label
+
+
 def _train_equity_curve(session: dict) -> dict:
     """账户权益随每一笔交易（建仓→平仓）变化的曲线。"""
     base = float(session.get("base") or TRAIN_BASE_DEFAULT)
@@ -501,16 +527,12 @@ def _train_equity_curve(session: dict) -> dict:
     values = [round(base, 2)]
     labels = ["起点"]
     for r in _train_rounds(session):
-        try:
-            ret = float(r.get("ret") or 0) / 100.0
-        except (TypeError, ValueError):
+        nxt = _train_curve_step(cap, r)
+        if nxt is None:
             continue
-        cap = cap * (1 + ret)
+        cap = nxt
         values.append(round(cap, 2))
-        label = r.get("sell_date") or r.get("buy_date") or ""
-        if r.get("status") == "holding":
-            label += "（持仓中）"
-        labels.append(label)
+        labels.append(_train_curve_label(r))
     return {"base": round(base, 2), "dates": labels, "values": values,
             "trades": len(values) - 1}
 
@@ -521,7 +543,7 @@ def _train_account_curve(raw: dict) -> dict:
                       key=lambda s: s.get("created") or 0)
     if not sessions:
         return {"base": float(raw.get("capital") or TRAIN_BASE_DEFAULT),
-                "values": [], "dates": []}
+                "values": [], "dates": [], "trades": 0}
     cap = float(sessions[0].get("base") or TRAIN_BASE_DEFAULT)
     base = cap
     values = [round(cap, 2)]
@@ -539,16 +561,12 @@ def _train_account_curve(raw: dict) -> dict:
         except Exception:  # noqa: BLE001
             continue
         for r in rounds:
-            try:
-                ret = float(r.get("ret") or 0) / 100.0
-            except (TypeError, ValueError):
+            nxt = _train_curve_step(cap, r)
+            if nxt is None:
                 continue
-            cap = cap * (1 + ret)
+            cap = nxt
             values.append(round(cap, 2))
-            label = r.get("sell_date") or r.get("buy_date") or ""
-            if r.get("status") == "holding":
-                label += "（持仓中）"
-            labels.append(label)
+            labels.append(_train_curve_label(r))
             n_trades += 1
     return {"base": round(base, 2), "dates": labels, "values": values,
             "trades": n_trades}
