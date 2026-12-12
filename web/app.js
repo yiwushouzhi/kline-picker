@@ -80,6 +80,9 @@
       orderEditing: false,
       orderType: "breakout",
       orderPrice: 0,
+      metaEdit: false,      // 建仓记录表单是否打开
+      metaMode: "",         // buy 直接买入 / order 挂条件单
+      metaDraft: null,      // 上次填写内容，方便复用
       curve: null,          // 最近一次资金曲线数据
       curveSel: "",
       meta: {},
@@ -1566,6 +1569,16 @@
     return `条件单 ${order.type === "breakout" ? "突破" : "回调"} ` +
       `${(+order.price).toFixed(2)}`;
   }
+  // 建仓记录（买点类型/前期走势/盈亏比/胜率）拼成一行
+  function buyMetaText(m) {
+    if (!m) return "";
+    const parts = [];
+    if (m.type) parts.push(m.type);
+    if (m.trend) parts.push(m.trend);
+    if (m.rr != null && m.rr !== "") parts.push("盈亏比 " + m.rr);
+    if (m.winrate != null && m.winrate !== "") parts.push("胜率 " + m.winrate + "%");
+    return parts.join(" · ");
+  }
   // 资金总量不带正负号
   function trainFmtCapital(v) {
     const x = v || 0;
@@ -1583,7 +1596,7 @@
       S.train.session.base, idx);
     S.train.holding = s.holding;
     const buyBtn = $("trainBuy"), sellBtn = $("trainSell");
-    if (buyBtn) buyBtn.disabled = s.holding;
+    if (buyBtn) buyBtn.disabled = s.holding || S.train.metaEdit;
     if (sellBtn) sellBtn.disabled = !s.holding;
     const hud = $("trainHud");
     hud.className = "train-hud " + (s.profit >= 0 ? "pos" : "neg");
@@ -1601,16 +1614,18 @@
     const ordBtn = $("btnOrder");
     if (ordBtn) {
       ordBtn.classList.toggle("hidden", s.holding);
-      ordBtn.disabled = !!(S.train.levelEditing || S.train.orderEditing);
+      ordBtn.disabled = !!(S.train.levelEditing || S.train.orderEditing || S.train.metaEdit);
     }
     syncOrderLine();
+    const bm = (buy && buy.meta) || null;
     hud.innerHTML =
       `<span class="thu-ret">${trainFmtPct(s.return)}</span>` +
       `<span class="thu-pnl">${trainFmtMoney(s.profit)}</span>` +
       `<span class="thu-eq">资金 ${trainFmtCapital(s.equity)}</span>` +
       `<span class="thu-st">已平${s.closed}笔·胜率${s.winrate.toFixed(1)}%</span>` +
       (pos ? `<span class="thu-pos">建仓 ${pos.date} @${pos.price} ${lv}</span>`
-        : `<span class="thu-pos">${S.train.order ? orderText(S.train.order) : "空仓"}</span>`);
+        : `<span class="thu-pos">${S.train.order ? orderText(S.train.order) : "空仓"}</span>`) +
+      (pos && bm ? `<span class="thu-meta">${buyMetaText(bm)}</span>` : "");
     hud.classList.remove("hidden");
     $("trainStatsCard").classList.remove("hidden");
     const winRate = s.closed ? s.winrate.toFixed(1) + "%" : "—";
@@ -1675,6 +1690,7 @@
       const tag = r.name ? `${r.name} ${r.code || ""}`.trim() : "未揭晓";
       const buy = `买 ${r.buy_date} @${r.buy_price}`;
       const sell = holding ? "持仓中" : `卖 ${r.sell_date} @${r.sell_price}`;
+      const metaTxt = buyMetaText(r.meta);
       return `<div class="row train-row" data-rid="${r.id}">
         <div class="row-body">
           <div class="row-title">
@@ -1682,6 +1698,7 @@
             <span class="badge${holding ? "" : " over"}">${holding ? "持仓中" : "已平仓"}</span>
           </div>
           <div class="row-sub"><span>${tag}</span><span>· ${buy}</span><span>· ${sell}</span></div>
+          ${metaTxt ? `<div class="row-sub muted small"><span>${metaTxt}</span></div>` : ""}
         </div>
         <div class="row-end">
           <span class="${rc}">${trainFmtPct(r.ret || 0)}</span>
@@ -1978,6 +1995,9 @@
     S.train.pendingTrade = null;
     S.train.order = sess.order || null;
     S.train.orderEditing = false;
+    S.train.metaEdit = false;
+    S.train.metaMode = "";
+    $("buyMetaBar").classList.add("hidden");
     $("orderBar").classList.add("hidden");
     $("levelCancel").classList.add("hidden");
     $("takeMinus").disabled = false;
@@ -2008,6 +2028,7 @@
     if (!S.train.active || !S.chart) return;
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     if (S.train.levelEditing) { toast("请先确认或取消止盈止损调整"); return; }
+    if (S.train.metaEdit) { toast("请先填写买点类型等信息"); return; }
     if (S.train.orderEditing) cancelOrderEdit();
     S.chart.nextDay();
     updateRevealInfo();
@@ -2046,9 +2067,64 @@
     // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
     if (st && st.revealEnd >= st.last) trainEnd();
   }
-  function trainBuy() { vib(30, $("trainBuy")); trainTrade("buy"); }
+  function trainBuy() { vib(30, $("trainBuy")); openBuyMeta("buy"); }
   function trainSell() { vib([20, 40, 20], $("trainSell")); trainTrade("sell"); }
-  async function trainTrade(action) {
+
+  // ---- 建仓记录：买点类型 / 前期走势 / 盈亏比 / 胜率，买入和挂条件单都要先填 ----
+  function openBuyMeta(mode) {
+    if (!S.train.active || !S.train.session || !S.chart) return;
+    if (S.train.needLevels || S.train.levelEditing) { toast("请先完成止盈止损设置"); return; }
+    S.train.metaMode = mode;
+    S.train.metaEdit = true;
+    const d = S.train.metaDraft || {};
+    $("metaType").value = d.type || "";
+    $("metaTrend").value = d.trend || "";
+    $("metaRR").value = d.rr || "";
+    $("metaWR").value = d.wr || "";
+    $("metaOk").textContent = mode === "order" ? "挂单" : "确认买入";
+    $("buyMetaBar").classList.remove("hidden");
+    updateRevealInfo();
+    setTimeout(() => { try { $("metaType").focus(); } catch (e) { /* 忽略 */ } }, 60);
+  }
+
+  function closeBuyMeta() {
+    S.train.metaEdit = false;
+    S.train.metaMode = "";
+    $("buyMetaBar").classList.add("hidden");
+    updateRevealInfo();
+  }
+
+  function readBuyMeta() {
+    const type = ($("metaType").value || "").trim();
+    const trend = ($("metaTrend").value || "").trim();
+    const rrRaw = $("metaRR").value;
+    const wrRaw = $("metaWR").value;
+    const rr = Number(rrRaw);
+    const wr = Number(wrRaw);
+    if (!type) { toast("请先选择或填写买点类型"); return null; }
+    if (!trend) { toast("请先选择或填写前期走势"); return null; }
+    if (rrRaw === "" || !(rr > 0)) { toast("请填写盈亏比，例如 3"); return null; }
+    if (wrRaw === "" || !(wr >= 0 && wr <= 100)) { toast("请填写胜率 0-100"); return null; }
+    S.train.metaDraft = { type, trend, rr: String(rr), wr: String(wr) };
+    return { type, trend, rr, winrate: wr };
+  }
+
+  async function confirmBuyMeta() {
+    if (!S.train.metaEdit) return;
+    if (S.train.metaMode === "order" && !S.train.orderEditing) { closeBuyMeta(); return; }
+    const meta = readBuyMeta();
+    if (!meta) return;
+    const mode = S.train.metaMode;
+    $("metaOk").disabled = true;
+    try {
+      if (mode === "order") await doPlaceOrder(meta);
+      else await trainTrade("buy", meta);
+    } finally {
+      $("metaOk").disabled = false;
+    }
+  }
+
+  async function trainTrade(action, meta) {
     if (!S.train.active || !S.train.session || !S.chart) return;
     const st = S.chart.state();
     if (!st || st.intraday) return;
@@ -2057,7 +2133,8 @@
     try {
       const resp = await api("/api/train/trade", {
         method: "POST",
-        body: JSON.stringify({ session_id: S.train.session.id, action, date: st.date, reveal_end: st.revealEnd }),
+        body: JSON.stringify({ session_id: S.train.session.id, action, date: st.date,
+          reveal_end: st.revealEnd, meta: meta || null }),
       });
       S.train.session = resp.session;
       S.chart.setMarkers(trainMarkers(S.train.chart, S.train.session.trades));
@@ -2066,6 +2143,7 @@
       if (action === "buy") {
         if (S.train.session) S.train.session.order = null;
         syncOrderLine();
+        closeBuyMeta();
         const buys = (S.train.session.trades || []).filter((t) => t.action === "buy");
         const last = buys[buys.length - 1];
         startLevelEdit(last);
@@ -2228,6 +2306,11 @@
   function closeOrderEdit() {
     S.train.orderEditing = false;
     $("orderBar").classList.add("hidden");
+    if (S.train.metaEdit && S.train.metaMode === "order") {
+      S.train.metaEdit = false;
+      S.train.metaMode = "";
+      $("buyMetaBar").classList.add("hidden");
+    }
     syncOrderLine();
   }
 
@@ -2236,7 +2319,13 @@
     updateRevealInfo();
   }
 
-  async function confirmOrder() {
+  // 条件单挂单前也要先填建仓记录，挂单成功后等触发，成交即要求设止盈止损
+  function confirmOrder() {
+    if (!S.train.session || !S.train.orderEditing) return;
+    openBuyMeta("order");
+  }
+
+  async function doPlaceOrder(meta) {
     if (!S.train.session) return;
     $("ordOk").disabled = true;
     try {
@@ -2246,9 +2335,11 @@
           session_id: S.train.session.id,
           type: S.train.orderType,
           price: +(+S.train.orderPrice).toFixed(2),
+          meta: meta || null,
         }),
       });
       S.train.session.order = r.order;
+      closeBuyMeta();
       closeOrderEdit();
       updateRevealInfo();
       toast("已挂" + orderText(r.order));
@@ -2387,6 +2478,9 @@
       $("trainBar").classList.add("hidden");
       $("levelBar").classList.add("hidden");
       $("orderBar").classList.add("hidden");
+      $("buyMetaBar").classList.add("hidden");
+      S.train.metaEdit = false;
+      S.train.metaMode = "";
       S.train.order = null;
       S.train.orderEditing = false;
       $("trainHud").classList.add("hidden");
@@ -2555,8 +2649,11 @@
     $("trainResult").classList.add("hidden");
     $("levelBar").classList.add("hidden");
     $("orderBar").classList.add("hidden");
+    $("buyMetaBar").classList.add("hidden");
     S.train.needLevels = false;
     S.train.orderEditing = false;
+    S.train.metaEdit = false;
+    S.train.metaMode = "";
     if (S.chart) { S.chart.setMarkers([]); S.chart.setLevels(null); S.chart.setOrder(null); }
     if (S.train.active) {
       S.train.active = false;
@@ -2779,9 +2876,11 @@
         `训练 · 起点 ${st.matchDate} · 已揭示到 ${st.date} · ` +
         `第 ${st.revealEnd - st.matchIdx} / ${st.last - st.matchIdx} 日` +
         (S.train.needLevels ? " · 请先设置止盈止损" :
-          (S.train.levelEditing ? " · 调整中：只能上移" : ""));
+          (S.train.levelEditing ? " · 调整中：只能上移" :
+            (S.train.metaEdit ? " · 填写建仓记录" : "")));
       const tn = $("trainNext");
-      if (tn) tn.disabled = st.revealEnd >= st.last || S.train.needLevels || S.train.levelEditing;
+      if (tn) tn.disabled = st.revealEnd >= st.last || S.train.needLevels ||
+        S.train.levelEditing || S.train.metaEdit;
       trainRecomputeLive();
       return;
     }
@@ -3628,6 +3727,8 @@
     $("ordCancel").addEventListener("click", cancelOrderEdit);
     $("ordDrop").addEventListener("click", dropOrder);
     $("ordOk").addEventListener("click", () => { vib(20, $("ordOk")); confirmOrder(); });
+    $("metaOk").addEventListener("click", () => { vib(20, $("metaOk")); confirmBuyMeta(); });
+    $("metaCancel").addEventListener("click", () => { vib(8, $("metaCancel")); closeBuyMeta(); });
     bindStepper("ordMinus", () => adjustOrder(-1));
     bindStepper("ordPlus", () => adjustOrder(1));
     $("curveSel").addEventListener("change", (e) => {

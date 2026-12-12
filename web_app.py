@@ -572,6 +572,26 @@ def _train_account_curve(raw: dict) -> dict:
             "trades": n_trades}
 
 
+def _train_meta(raw):
+    """建仓记录：买点类型、前期走势、盈亏比、胜率（都可选，但前端要求必填）。"""
+    if not isinstance(raw, dict):
+        return None
+    out = {}
+    for k in ("type", "trend"):
+        v = raw.get(k)
+        if isinstance(v, str) and v.strip():
+            out[k] = v.strip()[:24]
+    for k in ("rr", "winrate"):
+        v = raw.get(k)
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if 0 <= f < 1e6:
+            out[k] = round(f, 2)
+    return out or None
+
+
 def _train_auto_buy(session: dict, old_idx: int, new_idx: int):
     """条件单：新揭示的K线逐根检查触发价，满足条件即满仓买入。
 
@@ -610,10 +630,11 @@ def _train_auto_buy(session: dict, old_idx: int, new_idx: int):
         n = len([t for t in session.get("trades") or []
                  if t.get("action") == "buy"]) + 1
         tid = f"{session['id']}-BUY{n:02d}"
-        session.setdefault("trades", []).append({
-            "id": tid, "action": "buy", "date": dates[i],
-            "price": round(price, 3), "ts": time.time(), "auto": "order",
-        })
+        trade = {"id": tid, "action": "buy", "date": dates[i],
+                 "price": round(price, 3), "ts": time.time(), "auto": "order"}
+        if order.get("meta"):
+            trade["meta"] = order["meta"]
+        session.setdefault("trades", []).append(trade)
         session.pop("order", None)
         chart["reveal_end"] = i
         return {"kind": "order", "date": dates[i], "price": round(price, 3),
@@ -690,6 +711,7 @@ def _train_rounds(session: dict) -> list:
             "buy_price": r["buy_price"],
             "take_profit": bt.get("take_profit"),
             "stop_loss": bt.get("stop_loss"),
+            "meta": bt.get("meta") or {},
             "sell_date": r["sell_date"],
             "sell_price": r["sell_price"],
             "pnl": round(r["pnl"], 2),
@@ -719,6 +741,7 @@ def _train_rounds(session: dict) -> list:
             "buy_price": op["price"],
             "take_profit": (buy_map.get(op["id"]) or {}).get("take_profit"),
             "stop_loss": (buy_map.get(op["id"]) or {}).get("stop_loss"),
+            "meta": (buy_map.get(op["id"]) or {}).get("meta") or {},
             "sell_date": "",
             "sell_price": None,
             "pnl": round(pnl, 2),
@@ -2775,8 +2798,13 @@ class Handler(BaseHTTPRequestHandler):
             if action == "sell" and not holding:
                 return self._err(400, "当前空仓，无法卖出")
             tid = f"{sid}-{action.upper()}{len([t for t in trades if t.get('action') == action]) + 1:02d}"
-            trades.append({"id": tid, "action": action, "date": date,
-                           "price": price, "ts": time.time()})
+            trade = {"id": tid, "action": action, "date": date,
+                     "price": price, "ts": time.time()}
+            if action == "buy":
+                meta = _train_meta(body.get("meta"))
+                if meta:
+                    trade["meta"] = meta
+            trades.append(trade)
             session["trades"] = trades
             if action == "buy":
                 # 手动建仓后，挂着的条件单作废
@@ -2916,8 +2944,11 @@ class Handler(BaseHTTPRequestHandler):
                     return self._err(400, f"突破买入价需高于当前价 {last}")
                 if kind == "pullback" and price >= last - 1e-9:
                     return self._err(400, f"回调买入价需低于当前价 {last}")
-            session["order"] = {"type": kind, "price": round(price, 3),
-                                "ts": time.time()}
+            order = {"type": kind, "price": round(price, 3), "ts": time.time()}
+            meta = _train_meta(body.get("meta"))
+            if meta:
+                order["meta"] = meta
+            session["order"] = order
             _write_train_raw(raw)
             return self._json({"ok": True, "order": session["order"]})
 

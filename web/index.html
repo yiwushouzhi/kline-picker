@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261212c">
+<link rel="stylesheet" href="/static/style.css?v=20261212d">
 </head>
 <body class="theme-dark density-normal">
 
@@ -494,6 +494,46 @@
     <button id="ordCancel" class="link" type="button">取消</button>
     <button id="ordOk" class="primary" type="button">挂单</button>
   </div>
+  <div class="train-bar meta-bar hidden" id="buyMetaBar">
+    <div class="meta-rows">
+      <div class="meta-row">
+        <span class="meta-name">买点类型</span>
+        <input id="metaType" list="metaTypeList" autocomplete="off" placeholder="选择或填写">
+        <datalist id="metaTypeList">
+          <option value="突破"></option>
+          <option value="回调"></option>
+          <option value="均线支撑"></option>
+          <option value="放量阳线"></option>
+          <option value="缩量回踩"></option>
+          <option value="箱体突破"></option>
+          <option value="缺口回补"></option>
+        </datalist>
+      </div>
+      <div class="meta-row">
+        <span class="meta-name">前期走势</span>
+        <input id="metaTrend" list="metaTrendList" autocomplete="off" placeholder="选择或填写">
+        <datalist id="metaTrendList">
+          <option value="上升趋势"></option>
+          <option value="下降趋势"></option>
+          <option value="横盘整理"></option>
+          <option value="加速上涨"></option>
+          <option value="破位下跌"></option>
+          <option value="底部盘整"></option>
+        </datalist>
+      </div>
+      <div class="meta-row">
+        <span class="meta-name">盈亏比</span>
+        <input id="metaRR" type="number" inputmode="decimal" min="0.1" step="0.1" placeholder="如 3">
+        <span class="meta-name">胜率</span>
+        <input id="metaWR" type="number" inputmode="decimal" min="0" max="100" step="1" placeholder="如 60">
+        <span class="meta-unit">%</span>
+      </div>
+    </div>
+    <div class="meta-actions">
+      <button id="metaCancel" class="link" type="button">取消</button>
+      <button id="metaOk" class="primary" type="button">确认买入</button>
+    </div>
+  </div>
   <div class="train-bar hidden" id="trainBar">
     <div class="train-bar-left">
       <button id="trainBuy" class="primary" type="button">买入</button>
@@ -584,7 +624,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261212c"></script>
-<script src="/static/app.js?v=20261212c"></script>
+<script src="/static/chart.js?v=20261212d"></script>
+<script src="/static/app.js?v=20261212d"></script>
 </body>
 </html>
