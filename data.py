@@ -7,6 +7,7 @@ import os
 import pickle
 import random
 import re
+import struct
 import sys
 import threading
 import time
@@ -908,6 +909,97 @@ def _sina_symbol(code: str) -> str:
     return "sz" + c  # 0/2/3 开头深市（含创业板 300/301/302）
 
 
+TDX_MIN_DIR = os.environ.get("KLINE_TDX_DIR", "").strip()
+_tdx_mem: dict = {}          # code|klt -> DataFrame，避免同一只股票反复解析
+_tdx_mem_lock = threading.Lock()
+_tdx_mem_max = 8
+
+
+def _tdx_roots() -> list:
+    """通达信数据的可能根目录：环境变量优先，其次程序目录下的 tdx/。"""
+    roots = []
+    if TDX_MIN_DIR:
+        roots.append(TDX_MIN_DIR)
+    roots.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "tdx"))
+    return roots
+
+
+def _tdx_market(code: str) -> str:
+    c = str(code).strip()
+    if c.startswith("6"):
+        return "sh"
+    if c.startswith(("4", "8")):
+        return "bj"
+    return "sz"
+
+
+def _tdx_min_file(code: str, klt: int) -> str:
+    """定位通达信分时线文件：vipdoc/<市场>/fzline/<市场><代码>.lc5（1分钟为 .lc1）。"""
+    ext = ".lc1" if klt < 5 else ".lc5"
+    market = _tdx_market(code)
+    name = f"{market}{str(code).strip()}{ext}"
+    for root in _tdx_roots():
+        if not root or not os.path.isdir(root):
+            continue
+        for sub in (os.path.join(market, "fzline"), "fzline", market, ""):
+            p = os.path.join(root, sub, name) if sub else os.path.join(root, name)
+            if os.path.isfile(p):
+                return p
+    return ""
+
+
+def _read_tdx_min(path: str) -> pd.DataFrame:
+    """解析通达信 .lc5/.lc1（32 字节/条，不复权）。"""
+    with open(path, "rb") as f:
+        raw = f.read()
+    unpack = struct.unpack
+    rows = []
+    for i in range(len(raw) // 32):
+        rec = raw[i * 32:(i + 1) * 32]
+        d, t = unpack("<HH", rec[0:4])
+        o, h, l, c, amt = unpack("<fffff", rec[4:24])
+        vol = unpack("<i", rec[24:28])[0]
+        if not (o > 0 and h > 0 and l > 0 and c > 0):
+            continue
+        year = d // 2048 + 2004
+        md = d % 2048
+        month, day = md // 100, md % 100
+        if not (1990 <= year <= 2100 and 1 <= month <= 12 and 1 <= day <= 31):
+            continue
+        hh, mm = divmod(t, 60)
+        if not (0 <= hh < 24 and 0 <= mm < 60):
+            continue
+        rows.append((f"{year:04d}-{month:02d}-{day:02d} {hh:02d}:{mm:02d}",
+                     o, c, h, l, float(max(vol, 0)), float(amt)))
+    if not rows:
+        return pd.DataFrame(columns=MIN_FIELDS)
+    df = pd.DataFrame(rows, columns=MIN_FIELDS)
+    return df.sort_values("date").reset_index(drop=True)
+
+
+def _fetch_kline_min_tdx(code: str, klt: int = 5) -> pd.DataFrame:
+    """读取本机通达信分时线（不复权），没有文件时返回空表。"""
+    key = (str(code).strip(), 1 if klt < 5 else 5)
+    with _tdx_mem_lock:
+        hit = _tdx_mem.get(key)
+    if hit is not None:
+        return hit
+    path = _tdx_min_file(code, klt)
+    if not path:
+        return pd.DataFrame(columns=MIN_FIELDS)
+    try:
+        df = _read_tdx_min(path)
+    except Exception:  # noqa: BLE001
+        return pd.DataFrame(columns=MIN_FIELDS)
+    if df.empty:
+        return df
+    with _tdx_mem_lock:
+        while len(_tdx_mem) >= _tdx_mem_max:
+            _tdx_mem.pop(next(iter(_tdx_mem)))
+        _tdx_mem[key] = df
+    return df
+
+
 def _fetch_kline_min_sina(code: str, klt: int) -> pd.DataFrame:
     """新浪分钟K线回退源。klt: 1/5。
 
@@ -976,10 +1068,33 @@ def fetch_kline_min(code: str, klt: int = 5, beg: str = "", end: str = "",
                     force: bool = False, extend_hist: bool = False) -> pd.DataFrame:
     """获取分钟K线。klt: 1/5。
 
+    取数顺序：本机通达信分时线（历史最长、不复权）→ 东财 → 新浪。
     东财分钟接口硬限制：1 分钟约当日、5 分钟约 7 周；
     需要更长历史时传 extend_hist=True，会自动拼接新浪回退源（5 分钟约 10 周）。
     1 分钟两边都只有当日，不做拼接。
     """
+    local = _fetch_kline_min_tdx(code, klt)
+    if not local.empty:
+        df = local
+        # 本地数据不够新（超过一周没更新）→ 用新浪（同为不复权）补齐尾部
+        tail_day = str(df["date"].iloc[-1])[:10]
+        if tail_day < (datetime.now() - timedelta(days=7)).strftime("%Y-%m-%d"):
+            try:
+                sina = _fetch_kline_min_sina(code, klt)
+                if not sina.empty:
+                    merged = pd.concat([sina, df], ignore_index=True,
+                                       sort=False)
+                    merged = merged.drop_duplicates(subset=["date"],
+                                                     keep="first")
+                    df = merged.sort_values("date").reset_index(drop=True)
+            except Exception:  # noqa: BLE001
+                pass
+        if beg:
+            df = df[df["date"] >= beg[:16]]
+        if end:
+            df = df[df["date"] <= end[:16]]
+        return df.reset_index(drop=True)
+
     key = hashlib.md5(f"{code}_{klt}_full".encode()).hexdigest()
     path = os.path.join(CACHE_DIR, f"{code}_m{klt}_{key}.pkl")
     df = None

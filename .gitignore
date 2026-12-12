@@ -13,6 +13,7 @@ dist/
 
 # 本地行情与用户数据
 cache/
+tdx/
 drawings/
 favorites.json
 patterns.json
