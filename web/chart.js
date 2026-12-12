@@ -44,6 +44,7 @@
       this.selected = -1;
       this.markers = [];
       this.levels = null;
+      this.order = null;
       this._dragLevel = null;
       this._scale = null;
       this.pointers = new Map();
@@ -96,6 +97,7 @@
       this.mode = "day";
       this.data = d;
       this.markers = d.markers || [];
+      this.order = null;
       this.matchIdx = d.match_idx || 0;
       this.revealEnd = d.reveal_end == null ? d.dates.length - 1 : d.reveal_end;
       this.visible = Math.min(80, Math.max(MIN_BARS, this.revealEnd + 1));
@@ -135,6 +137,12 @@
     setLevels(lv) {
       this.levels = lv || null;
       this._dragLevel = null;
+      this.draw();
+    }
+
+    // 条件单触发线：{price, type}
+    setOrder(order) {
+      this.order = order && order.price != null ? order : null;
       this.draw();
     }
 
@@ -460,6 +468,11 @@
         if (this.levels.take != null) hi = Math.max(hi, this.levels.take);
         if (this.levels.stop != null) lo = Math.min(lo, this.levels.stop);
       }
+      // 挂着的条件单触发价也要在可视范围内
+      if (this.order && this.order.price != null) {
+        hi = Math.max(hi, this.order.price);
+        lo = Math.min(lo, this.order.price);
+      }
       const padY = (hi - lo) * 0.06;
       hi += padY;
       lo -= padY;
@@ -669,6 +682,35 @@
           ctx.textBaseline = "middle";
           ctx.fillStyle = color;
           ctx.fillText(buy ? "买" : "卖", mx, buy ? tipY + 20 : tipY - 20);
+        }
+      }
+
+      // 条件单触发线（虚线，右侧标签）
+      if (this.order && this.order.price != null) {
+        const py = y(this.order.price);
+        if (py >= padT - 4 && py <= padT + priceH + 4) {
+          const col2 = this.opts.light ? "#8a6a12" : "#e6c07b";
+          ctx.save();
+          ctx.setLineDash([6, 4]);
+          ctx.strokeStyle = col2;
+          ctx.lineWidth = 1.2;
+          ctx.beginPath();
+          ctx.moveTo(padL, py + 0.5);
+          ctx.lineTo(padL + plotW, py + 0.5);
+          ctx.stroke();
+          ctx.restore();
+          const label = `条件买 ${fmtPrice(this.order.price)}`;
+          ctx.font = "10px -apple-system, sans-serif";
+          const tw = ctx.measureText(label).width + 10;
+          const bx = padL + plotW - tw - 4;
+          ctx.globalAlpha = 0.9;
+          ctx.fillStyle = col2;
+          ctx.fillRect(bx, py - 8, tw, 16);
+          ctx.globalAlpha = 1;
+          ctx.fillStyle = "#1a1d23";
+          ctx.textAlign = "center";
+          ctx.textBaseline = "middle";
+          ctx.fillText(label, bx + tw / 2, py);
         }
       }
 

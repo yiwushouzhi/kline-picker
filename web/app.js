@@ -73,6 +73,15 @@
       rounds: [],
       ending: false,
       needLevels: false,
+      levelEditing: false,
+      levelMode: null,
+      pendingTrade: null,
+      order: null,          // 当前挂着的条件单 {type, price}
+      orderEditing: false,
+      orderType: "breakout",
+      orderPrice: 0,
+      curve: null,          // 最近一次资金曲线数据
+      curveSel: "",
       meta: {},
     },
   };
@@ -1551,6 +1560,12 @@
     return (v >= 0 ? "+" : "") + s;
   }
   function trainFmtPct(v) { return (v >= 0 ? "+" : "") + v.toFixed(2) + "%"; }
+
+  function orderText(order) {
+    if (!order) return "";
+    return `条件单 ${order.type === "breakout" ? "突破" : "回调"} ` +
+      `${(+order.price).toFixed(2)}`;
+  }
   // 资金总量不带正负号
   function trainFmtCapital(v) {
     const x = v || 0;
@@ -1582,13 +1597,20 @@
       editBtn.classList.toggle("hidden",
         !(s.holding && buy && buy.take_profit != null && !S.train.levelEditing));
     }
+    S.train.order = (S.train.session && S.train.session.order) || null;
+    const ordBtn = $("btnOrder");
+    if (ordBtn) {
+      ordBtn.classList.toggle("hidden", s.holding);
+      ordBtn.disabled = !!(S.train.levelEditing || S.train.orderEditing);
+    }
+    syncOrderLine();
     hud.innerHTML =
       `<span class="thu-ret">${trainFmtPct(s.return)}</span>` +
       `<span class="thu-pnl">${trainFmtMoney(s.profit)}</span>` +
       `<span class="thu-eq">资金 ${trainFmtCapital(s.equity)}</span>` +
       `<span class="thu-st">已平${s.closed}笔·胜率${s.winrate.toFixed(1)}%</span>` +
       (pos ? `<span class="thu-pos">建仓 ${pos.date} @${pos.price} ${lv}</span>`
-        : `<span class="thu-pos">空仓</span>`);
+        : `<span class="thu-pos">${S.train.order ? orderText(S.train.order) : "空仓"}</span>`);
     hud.classList.remove("hidden");
     $("trainStatsCard").classList.remove("hidden");
     const winRate = s.closed ? s.winrate.toFixed(1) + "%" : "—";
@@ -1619,6 +1641,7 @@
       if (!$("trainFwd").value) $("trainFwd").value = resp.forward_default || 120;
       if (!$("trainBase").value) $("trainBase").value = resp.base_default || 100000;
       renderTrainHistory();
+      loadTrainCurve().catch(() => {});
       $("trainStatus").textContent = "";
     } catch (e) {
       if (!(e instanceof AuthError)) $("trainStatus").textContent = "加载失败：" + e.message;
@@ -1712,6 +1735,141 @@
       `<div class="ts-cell"><b>${winrate.toFixed(1)}%</b><span>建仓胜率</span></div>` +
       `<div class="ts-cell"><b class="${pnl >= 0 ? "pos" : "neg"}">${trainFmtMoney(pnl)}</b><span>累计盈亏</span></div>` +
       `<div class="ts-cell"><b class="${avgRet >= 0 ? "pos" : "neg"}">${trainFmtPct(avgRet)}</b><span>平均每笔</span></div>`;
+  }
+
+  // ---- 资金成长曲线 ----
+  async function loadTrainCurve() {
+    const sel = $("curveSel");
+    if (!sel) return;
+    const sessions = S.train.sessions || [];
+    sel.innerHTML = "";
+    sessions.forEach((s) => {
+      const op = document.createElement("option");
+      op.value = s.id;
+      const tag = s.status === "active" ? "进行中"
+        : ((`${s.name || ""} ${s.code || ""}`).trim() || "已结束");
+      op.textContent = `${s.id} ${s.start_date} ${tag} ${trainFmtPct(s.return || 0)}`;
+      sel.appendChild(op);
+    });
+    if (!sessions.length) {
+      S.train.curve = null;
+      $("curveMode").textContent = "";
+      drawTrainCurve(null);
+      $("curveInfo").innerHTML = "";
+      return;
+    }
+    let pick = S.train.curveSel;
+    if (!pick || !sessions.some((s) => s.id === pick)) {
+      const active = sessions.find((s) => s.status === "active");
+      pick = active ? active.id : sessions[0].id;
+    }
+    S.train.curveSel = pick;
+    sel.value = pick;
+    if ($("viewTrain").classList.contains("hidden")) return;
+    try {
+      const r = await api("/api/train/curve?id=" + encodeURIComponent(pick));
+      if (S.train.curveSel !== r.id) return;
+      $("curveMode").textContent = r.status === "active"
+        ? "进行中，随揭晓更新" : "已结束";
+      S.train.curve = r;
+      drawTrainCurve(r);
+      renderCurveInfo(r);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "曲线加载失败");
+    }
+  }
+
+  function drawTrainCurve(c) {
+    const cv = $("curveCanvas");
+    if (!cv) return;
+    const dpr = window.devicePixelRatio || 1;
+    const w = cv.clientWidth || (cv.parentElement ? cv.parentElement.clientWidth : 0) || 320;
+    const h = 150;
+    cv.width = Math.round(w * dpr);
+    cv.height = Math.round(h * dpr);
+    cv.style.height = h + "px";
+    const ctx = cv.getContext("2d");
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+    const vals = (c && c.values) || [];
+    if (vals.length < 2) {
+      ctx.fillStyle = "#8a94a6";
+      ctx.font = "12px -apple-system, sans-serif";
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      ctx.fillText("揭示两根以上K线后显示资金曲线", w / 2, h / 2);
+      return;
+    }
+    const base = +c.base || vals[0];
+    let hi = Math.max.apply(null, vals.concat([base]));
+    let lo = Math.min.apply(null, vals.concat([base]));
+    if (hi === lo) { hi += 1; lo -= 1; }
+    const padY = (hi - lo) * 0.14;
+    hi += padY;
+    lo -= padY;
+    const padL = 8, padR = 8, padT = 10, padB = 12;
+    const pw = w - padL - padR;
+    const ph = h - padT - padB;
+    const x = (i) => padL + (i / (vals.length - 1)) * pw;
+    const y = (v) => padT + (hi - v) / (hi - lo) * ph;
+    // 本金基准线
+    ctx.save();
+    ctx.setLineDash([4, 3]);
+    ctx.strokeStyle = "rgba(138,148,166,.6)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    ctx.moveTo(padL, y(base) + 0.5);
+    ctx.lineTo(padL + pw, y(base) + 0.5);
+    ctx.stroke();
+    ctx.restore();
+    const cs = getComputedStyle(document.documentElement);
+    const up = (cs.getPropertyValue("--up") || "#e2575f").trim() || "#e2575f";
+    const down = (cs.getPropertyValue("--down") || "#2fa88a").trim() || "#2fa88a";
+    const color = vals[vals.length - 1] >= base ? up : down;
+    // 面积
+    ctx.beginPath();
+    ctx.moveTo(x(0), y(vals[0]));
+    for (let i = 1; i < vals.length; i++) ctx.lineTo(x(i), y(vals[i]));
+    ctx.lineTo(x(vals.length - 1), padT + ph);
+    ctx.lineTo(x(0), padT + ph);
+    ctx.closePath();
+    ctx.fillStyle = hexToRgba(color, 0.16);
+    ctx.fill();
+    // 曲线
+    ctx.beginPath();
+    ctx.moveTo(x(0), y(vals[0]));
+    for (let i = 1; i < vals.length; i++) ctx.lineTo(x(i), y(vals[i]));
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 1.6;
+    ctx.lineJoin = "round";
+    ctx.stroke();
+    // 末端点
+    ctx.beginPath();
+    ctx.arc(x(vals.length - 1), y(vals[vals.length - 1]), 2.6, 0, Math.PI * 2);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+
+  function renderCurveInfo(r) {
+    const vals = (r && r.values) || [];
+    if (!vals.length) { $("curveInfo").innerHTML = ""; return; }
+    const base = +r.base || vals[0];
+    const last = vals[vals.length - 1];
+    const peak = Math.max.apply(null, vals);
+    const ret = base ? (last / base - 1) * 100 : 0;
+    let top = -Infinity, mdd = 0;
+    vals.forEach((v) => {
+      if (v > top) top = v;
+      const dd = top > 0 ? (top - v) / top * 100 : 0;
+      if (dd > mdd) mdd = dd;
+    });
+    $("curveInfo").innerHTML =
+      `<div class="ts-cell"><b>${trainFmtCapital(base)}</b><span>期初</span></div>` +
+      `<div class="ts-cell"><b>${trainFmtCapital(last)}</b><span>最新</span></div>` +
+      `<div class="ts-cell"><b class="${ret >= 0 ? "pos" : "neg"}">${trainFmtPct(ret)}</b><span>收益率</span></div>` +
+      `<div class="ts-cell"><b>${trainFmtCapital(peak)}</b><span>最高</span></div>` +
+      `<div class="ts-cell"><b>${mdd.toFixed(1)}%</b><span>最大回撤</span></div>` +
+      `<div class="ts-cell"><b>${vals.length}</b><span>K线数</span></div>`;
   }
 
   async function startTraining() {
@@ -1809,6 +1967,9 @@
     S.train.levelEditing = false;
     S.train.levelMode = null;
     S.train.pendingTrade = null;
+    S.train.order = sess.order || null;
+    S.train.orderEditing = false;
+    $("orderBar").classList.add("hidden");
     $("levelCancel").classList.add("hidden");
     $("takeMinus").disabled = false;
     $("stopMinus").disabled = false;
@@ -1838,6 +1999,7 @@
     if (!S.train.active || !S.chart) return;
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     if (S.train.levelEditing) { toast("请先确认或取消止盈止损调整"); return; }
+    if (S.train.orderEditing) cancelOrderEdit();
     S.chart.nextDay();
     updateRevealInfo();
     // 同步揭示进度；若盘中触及止盈/止损，服务端会自动成交
@@ -1855,6 +2017,21 @@
       await loadTrainHistory();
       vib([30, 40, 30]);
       toast(`${ex.kind === "take" ? "触及止盈" : "触及止损"} ${ex.price}，已自动卖出`);
+    } else if (r && r.bought) {
+      // 条件单触发：自动建仓，停在成交当日等用户设止盈止损
+      const b = r.bought;
+      if (r.session) S.train.session = r.session;
+      const idx = (S.train.chart.dates || []).indexOf(b.date);
+      if (idx >= 0 && S.chart.setReveal) S.chart.setReveal(idx);
+      S.chart.setMarkers(trainMarkers(S.train.chart, S.train.session.trades || []));
+      closeLevelEdit();
+      trainRecomputeLive();
+      updateRevealInfo();
+      await loadTrainHistory();
+      vib([30, 40, 30]);
+      toast(`条件单成交 ${b.price}，请设置止盈止损`);
+      const buys = (S.train.session.trades || []).filter((t) => t.action === "buy");
+      if (buys.length) startLevelEdit(buys[buys.length - 1]);
     }
     const st = S.chart.state();
     // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
@@ -1878,6 +2055,8 @@
       trainRecomputeLive();
       await loadTrainHistory();
       if (action === "buy") {
+        if (S.train.session) S.train.session.order = null;
+        syncOrderLine();
         const buys = (S.train.session.trades || []).filter((t) => t.action === "buy");
         const last = buys[buys.length - 1];
         startLevelEdit(last);
@@ -1957,6 +2136,134 @@
         stop: +tr.stop_loss, editable: false });
     }
     closeLevelEdit();
+  }
+
+  // ---- 条件单：预设触发价，每走一日由服务端逐根检查自动买入 ----
+  function trainLastClose() {
+    const st = S.chart && S.chart.state && S.chart.state();
+    const c = S.train.chart && S.train.chart.close;
+    if (!st || st.intraday || !c) return null;
+    const v = c[st.revealEnd];
+    return v == null || isNaN(v) ? null : +v;
+  }
+
+  // 图上画条件单触发线（编辑中画临时价位）
+  function syncOrderLine() {
+    if (!S.chart || !S.chart.setOrder) return;
+    if (S.train.orderEditing) {
+      S.chart.setOrder({ price: +S.train.orderPrice, type: S.train.orderType });
+      return;
+    }
+    const od = S.train.order;
+    S.chart.setOrder(od ? { price: +od.price, type: od.type } : null);
+  }
+
+  function updateOrderVal() {
+    const el = $("ordVal");
+    if (el) el.textContent = (+S.train.orderPrice).toFixed(2);
+  }
+
+  function openOrderEdit() {
+    if (!S.train.active || !S.train.session) return;
+    if (S.train.holding) { toast("持仓中不能挂条件单"); return; }
+    const last = trainLastClose();
+    if (!last) { toast("暂无可用价格"); return; }
+    const cur = S.train.session.order;
+    S.train.orderType = cur ? cur.type : "breakout";
+    S.train.orderPrice = cur ? +cur.price
+      : +(last * (S.train.orderType === "breakout" ? 1.02 : 0.98)).toFixed(2);
+    S.train.orderEditing = true;
+    document.querySelectorAll("#orderType button").forEach((b) =>
+      b.classList.toggle("on", b.dataset.type === S.train.orderType));
+    $("ordDrop").classList.toggle("hidden", !cur);
+    $("orderBar").classList.remove("hidden");
+    updateOrderVal();
+    syncOrderLine();
+    updateRevealInfo();
+  }
+
+  function setOrderType(type) {
+    if (!S.train.orderEditing) return;
+    S.train.orderType = type;
+    document.querySelectorAll("#orderType button").forEach((b) =>
+      b.classList.toggle("on", b.dataset.type === type));
+    // 换方向时把触发价挪到现价的另一侧，避免一挂就成交或价格越界
+    const last = trainLastClose() || 0;
+    if (last) {
+      if (type === "breakout" && S.train.orderPrice <= last) {
+        S.train.orderPrice = +(last * 1.02).toFixed(2);
+      } else if (type === "pullback" && S.train.orderPrice >= last) {
+        S.train.orderPrice = +(last * 0.98).toFixed(2);
+      }
+    }
+    updateOrderVal();
+    syncOrderLine();
+  }
+
+  function adjustOrder(dir) {
+    if (!S.train.orderEditing) return;
+    const last = trainLastClose() || 0;
+    const step = Math.max(0.01, +(last * 0.01).toFixed(2));
+    let p = +(S.train.orderPrice + dir * step).toFixed(2);
+    if (S.train.orderType === "breakout") {
+      p = last ? Math.max(+(last * 1.002).toFixed(2), p) : Math.max(0.01, p);
+    } else {
+      p = Math.max(0.01, last ? Math.min(+(last * 0.998).toFixed(2), p) : p);
+    }
+    S.train.orderPrice = p;
+    updateOrderVal();
+    syncOrderLine();
+    vib(8);
+  }
+
+  function closeOrderEdit() {
+    S.train.orderEditing = false;
+    $("orderBar").classList.add("hidden");
+    syncOrderLine();
+  }
+
+  function cancelOrderEdit() {
+    closeOrderEdit();
+    updateRevealInfo();
+  }
+
+  async function confirmOrder() {
+    if (!S.train.session) return;
+    $("ordOk").disabled = true;
+    try {
+      const r = await api("/api/train/order", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: S.train.session.id,
+          type: S.train.orderType,
+          price: +(+S.train.orderPrice).toFixed(2),
+        }),
+      });
+      S.train.session.order = r.order;
+      closeOrderEdit();
+      updateRevealInfo();
+      toast("已挂" + orderText(r.order));
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "挂单失败");
+    } finally {
+      $("ordOk").disabled = false;
+    }
+  }
+
+  async function dropOrder() {
+    if (!S.train.session) return;
+    try {
+      await api("/api/train/order", {
+        method: "POST",
+        body: JSON.stringify({ session_id: S.train.session.id, clear: true }),
+      });
+      S.train.session.order = null;
+      closeOrderEdit();
+      updateRevealInfo();
+      toast("已撤销条件单");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "撤单失败");
+    }
   }
 
   function updateLevelHint() {
@@ -2070,6 +2377,9 @@
       }
       $("trainBar").classList.add("hidden");
       $("levelBar").classList.add("hidden");
+      $("orderBar").classList.add("hidden");
+      S.train.order = null;
+      S.train.orderEditing = false;
       $("trainHud").classList.add("hidden");
       $("chartActions").classList.remove("hidden");
       document.getElementById("chartModes")?.classList.remove("hidden");
@@ -2235,8 +2545,10 @@
     S.train.round = null;
     $("trainResult").classList.add("hidden");
     $("levelBar").classList.add("hidden");
+    $("orderBar").classList.add("hidden");
     S.train.needLevels = false;
-    if (S.chart) { S.chart.setMarkers([]); S.chart.setLevels(null); }
+    S.train.orderEditing = false;
+    if (S.chart) { S.chart.setMarkers([]); S.chart.setLevels(null); S.chart.setOrder(null); }
     if (S.train.active) {
       S.train.active = false;
       $("trainBar").classList.add("hidden");
@@ -3288,6 +3600,22 @@
     $("levelConfirm").addEventListener("click", () => { vib(20, $("levelConfirm")); confirmLevels(); });
     $("levelCancel").addEventListener("click", cancelLevelEdit);
     $("btnLevelEdit").addEventListener("click", openTrailEdit);
+    $("btnOrder").addEventListener("click", () => { vib(12, $("btnOrder")); openOrderEdit(); });
+    document.querySelectorAll("#orderType button").forEach((b) => {
+      b.addEventListener("click", () => setOrderType(b.dataset.type));
+    });
+    $("ordCancel").addEventListener("click", cancelOrderEdit);
+    $("ordDrop").addEventListener("click", dropOrder);
+    $("ordOk").addEventListener("click", () => { vib(20, $("ordOk")); confirmOrder(); });
+    bindStepper("ordMinus", () => adjustOrder(-1));
+    bindStepper("ordPlus", () => adjustOrder(1));
+    $("curveSel").addEventListener("change", (e) => {
+      S.train.curveSel = e.target.value;
+      loadTrainCurve().catch(() => {});
+    });
+    window.addEventListener("resize", () => {
+      if (S.train.curve) drawTrainCurve(S.train.curve);
+    });
     bindStepper("takeMinus", () => adjustLevel("take", -1));
     bindStepper("takePlus", () => adjustLevel("take", 1));
     bindStepper("stopMinus", () => adjustLevel("stop", -1));

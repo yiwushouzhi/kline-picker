@@ -451,6 +451,23 @@ textarea {
 .train-bar button.primary:active { opacity: .85; }
 .train-bar button:disabled { opacity: .35; }
 .level-hint { font-size: 11.5px; color: var(--muted); }
+
+/* 条件单面板 */
+.order-bar { align-items: center; }
+.order-bar .seg { flex: 1; }
+.train-bar .seg button {
+  border: 0;
+  background: none;
+  color: var(--muted);
+  padding: 7px 0;
+  font-size: 12.5px;
+  border-radius: 6px;
+}
+.train-bar .seg button.on { background: var(--accent-dim); color: var(--text); }
+#ordOk { align-self: center; padding: 0 16px; height: 70px; }
+#btnOrder { padding: 10px 12px; }
+#btnLevelEdit { padding: 10px 8px; font-size: 12.5px; }
+.curve-canvas { width: 100%; height: 150px; display: block; margin: 6px 0; }
 button.hit,
 .train-bar button.hit {
   transform: scale(.94);

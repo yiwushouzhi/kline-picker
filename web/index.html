@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261212a">
+<link rel="stylesheet" href="/static/style.css?v=20261212b">
 </head>
 <body class="theme-dark density-normal">
 
@@ -216,6 +216,18 @@
         <div class="train-capital"><b id="trainCapital">—</b>
           <span id="trainCapitalSub" class="muted small">每局盈亏自动结转到下一局</span>
         </div>
+      </div>
+
+      <div class="card" id="trainCurveCard">
+        <div class="card-head"><span>资金曲线</span>
+          <span id="curveMode" class="muted small"></span>
+        </div>
+        <div class="field-row">
+          <label>查看</label>
+          <select id="curveSel"></select>
+        </div>
+        <canvas id="curveCanvas" class="curve-canvas"></canvas>
+        <div id="curveInfo" class="train-stats"></div>
       </div>
       <div class="list-head">
         <span>训练历史 <b id="trainHistCount">0</b></span>
@@ -458,10 +470,28 @@
     <button id="levelCancel" class="link hidden" type="button">取消</button>
     <button id="levelConfirm" class="primary" type="button">确认</button>
   </div>
+  <div class="train-bar order-bar hidden" id="orderBar">
+    <div class="level-rows">
+      <div class="seg seg-sm" id="orderType">
+        <button data-type="breakout" type="button" class="on">突破买入</button>
+        <button data-type="pullback" type="button">回调买入</button>
+      </div>
+      <div class="level-row">
+        <span class="level-name">触发</span>
+        <button id="ordMinus" class="level-btn" type="button">−</button>
+        <span class="level-val" id="ordVal">--</span>
+        <button id="ordPlus" class="level-btn" type="button">＋</button>
+      </div>
+    </div>
+    <button id="ordDrop" class="link hidden" type="button">撤单</button>
+    <button id="ordCancel" class="link" type="button">取消</button>
+    <button id="ordOk" class="primary" type="button">挂单</button>
+  </div>
   <div class="train-bar hidden" id="trainBar">
     <div class="train-bar-left">
       <button id="trainBuy" class="primary" type="button">买入</button>
       <button id="trainSell" class="danger-text" type="button" disabled>卖出</button>
+      <button id="btnOrder" type="button">条件单</button>
       <button id="btnLevelEdit" class="link hidden" type="button">调整止盈止损</button>
     </div>
     <div class="train-bar-right">
@@ -547,7 +577,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261212a"></script>
-<script src="/static/app.js?v=20261212a"></script>
+<script src="/static/chart.js?v=20261212b"></script>
+<script src="/static/app.js?v=20261212b"></script>
 </body>
 </html>

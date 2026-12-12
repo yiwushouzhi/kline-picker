@@ -494,6 +494,103 @@ def _train_stats(session: dict) -> dict:
     }
 
 
+def _train_equity_curve(session: dict) -> dict:
+    """按已揭示K线逐日计算账户权益，用于资金成长曲线。"""
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    close = chart.get("close") or []
+    base = float(session.get("base") or TRAIN_BASE_DEFAULT)
+    if not dates:
+        return {"base": base, "dates": [], "values": []}
+    match = int(chart.get("match_idx") or 0)
+    if session.get("status") == "ended" and session.get("settle_idx") is not None:
+        end = int(session["settle_idx"])
+    else:
+        end = int(chart.get("reveal_end") or 0)
+    end = max(match, min(len(dates) - 1, end))
+    by_date: dict = {}
+    for t in sorted(session.get("trades") or [],
+                    key=lambda t: (t.get("date", ""), t.get("ts", 0))):
+        d = t.get("date")
+        if d:
+            by_date.setdefault(d, []).append(t)
+    cash = base
+    shares = 0.0
+    out_dates, out_vals = [], []
+    for i in range(match, end + 1):
+        d = dates[i]
+        for t in by_date.get(d, []):
+            px = t.get("price")
+            if px is None and i < len(close):
+                px = close[i]
+            try:
+                px = float(px)
+            except (TypeError, ValueError):
+                px = 0.0
+            if px <= 0:
+                continue
+            if t.get("action") == "buy" and shares <= 0 and cash > 0:
+                shares = cash / px
+                cash = 0.0
+            elif t.get("action") == "sell" and shares > 0:
+                cash = shares * px
+                shares = 0.0
+        c = close[i] if i < len(close) else None
+        eq = cash + shares * float(c) if (shares > 0 and c) else cash
+        out_dates.append(d)
+        out_vals.append(round(eq, 2))
+    return {"base": round(base, 2), "dates": out_dates, "values": out_vals}
+
+
+def _train_auto_buy(session: dict, old_idx: int, new_idx: int):
+    """条件单：新揭示的K线逐根检查触发价，满足条件即满仓买入。
+
+    突破买入按 max(开盘, 触发价) 成交，回调买入按 min(开盘, 触发价) 成交，
+    跳空时以开盘价成交（更真实）。成交后停在触发当日，等待设置止盈止损。
+    """
+    order = session.get("order")
+    if not isinstance(order, dict):
+        return None
+    kind = order.get("type")
+    try:
+        trig = float(order.get("price") or 0)
+    except (TypeError, ValueError):
+        return None
+    if trig <= 0 or kind not in ("breakout", "pullback"):
+        return None
+    if _train_stats(session).get("holding"):
+        return None
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    for i in range(old_idx + 1, new_idx + 1):
+        if i >= len(dates):
+            break
+        o = chart["open"][i]
+        h = chart["high"][i]
+        lo = chart["low"][i]
+        if o is None or h is None or lo is None:
+            continue
+        price = None
+        if kind == "breakout" and float(h) >= trig:
+            price = max(float(o), trig)
+        elif kind == "pullback" and float(lo) <= trig:
+            price = min(float(o), trig)
+        if price is None:
+            continue
+        n = len([t for t in session.get("trades") or []
+                 if t.get("action") == "buy"]) + 1
+        tid = f"{session['id']}-BUY{n:02d}"
+        session.setdefault("trades", []).append({
+            "id": tid, "action": "buy", "date": dates[i],
+            "price": round(price, 3), "ts": time.time(), "auto": "order",
+        })
+        session.pop("order", None)
+        chart["reveal_end"] = i
+        return {"kind": "order", "date": dates[i], "price": round(price, 3),
+                "trade_id": tid, "order_type": kind}
+    return None
+
+
 def _train_auto_execute(session: dict, old_idx: int, new_idx: int):
     """新揭示的K线逐根检查：盘中触及止损/止盈即按该价位成交。
 
@@ -676,6 +773,8 @@ def _train_session_public(session: dict, include_chart: bool) -> dict:
         "status": session.get("status"),
         "stats": st,
         "trades": session.get("trades") or [],
+        "order": session.get("order"),
+        "curve": _train_equity_curve(session),
     }
     if ended:
         sess["code"] = session.get("code")
@@ -1920,6 +2019,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_detail(q)
         if path == "/api/train/round":
             return self._train_round_detail(q)
+        if path == "/api/train/curve":
+            return self._train_curve(q)
         if path == "/api/settings":
             return self._json({"ai": _ai_conf(),
                                "appearance": _appearance(),
@@ -2050,6 +2151,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_levels(body)
         if path == "/api/train/reveal":
             return self._train_reveal(body)
+        if path == "/api/train/order":
+            return self._train_order(body)
         if path == "/api/train/end":
             return self._train_end(body)
         if path == "/api/train/reset":
@@ -2514,6 +2617,22 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(_train_session_public(s, include_chart=True))
         return self._err(404, "训练记录不存在")
 
+    def _train_curve(self, q: dict):
+        """资金成长曲线：按已揭示（或结算）K线逐日权益。"""
+        sid = (q.get("id") or [""])[0].strip()
+        if not sid:
+            return self._err(400, "缺少会话ID")
+        with _train_lock:
+            raw = _read_train_raw()
+        for s in raw.get("sessions") or []:
+            if s.get("id") == sid:
+                curve = _train_equity_curve(s)
+                return self._json({"id": sid, "status": s.get("status"),
+                                   "start_date": s.get("start_date"),
+                                   "base": curve["base"], "dates": curve["dates"],
+                                   "values": curve["values"]})
+        return self._err(404, "训练记录不存在")
+
     def _train_start(self, body: dict):
         pool = body.get("pool") if isinstance(body.get("pool"), dict) else {}
         date_start = str(body.get("date_start") or "").strip()
@@ -2624,6 +2743,9 @@ class Handler(BaseHTTPRequestHandler):
             trades.append({"id": tid, "action": action, "date": date,
                            "price": price, "ts": time.time()})
             session["trades"] = trades
+            if action == "buy":
+                # 手动建仓后，挂着的条件单作废
+                session.pop("order", None)
             _write_train_raw(raw)
             return self._json(_train_session_public(session, include_chart=False))
 
@@ -2646,16 +2768,19 @@ class Handler(BaseHTTPRequestHandler):
                         new = min(last, max(cur, reveal_end))
                         chart["reveal_end"] = new
                         executed = None
+                        bought = None
                         if s.get("status") != "ended" and new > cur:
                             executed = _train_auto_execute(s, cur, new)
+                            if not executed:
+                                bought = _train_auto_buy(s, cur, new)
                         _write_train_raw(raw)
-                        out = {"ok": True, "executed": executed}
-                        if executed:
+                        out = {"ok": True, "executed": executed, "bought": bought}
+                        if executed or bought:
                             out["session"] = _train_session_public(
                                 s, include_chart=False)["session"]
                         return self._json(out)
                     _write_train_raw(raw)
-                    return self._json({"ok": True, "executed": None})
+                    return self._json({"ok": True, "executed": None, "bought": None})
             return self._err(404, "训练记录不存在")
 
     def _train_levels(self, body: dict):
@@ -2714,6 +2839,53 @@ class Handler(BaseHTTPRequestHandler):
                                "take_profit": trade["take_profit"],
                                "stop_loss": trade["stop_loss"]})
 
+    def _train_order(self, body: dict):
+        """条件单：预设触发价，之后每走一日由服务端逐根检查自动买入。"""
+        sid = str(body.get("session_id") or "").strip()
+        if not sid:
+            return self._err(400, "缺少会话ID")
+        with _train_lock:
+            raw = _read_train_raw()
+            session = None
+            for s in raw.get("sessions") or []:
+                if s.get("id") == sid:
+                    session = s
+                    break
+            if session is None:
+                return self._err(404, "训练记录不存在")
+            if session.get("status") == "ended":
+                return self._err(400, "该训练已结束")
+            if body.get("clear"):
+                session.pop("order", None)
+                _write_train_raw(raw)
+                return self._json({"ok": True, "order": None})
+            chart = session.get("chart") or {}
+            if _train_stats(session).get("holding"):
+                return self._err(400, "持仓中，不能设置条件单")
+            kind = str(body.get("type") or "breakout").strip().lower()
+            if kind not in ("breakout", "pullback"):
+                return self._err(400, "条件单类型错误")
+            try:
+                price = float(body.get("price"))
+            except (TypeError, ValueError):
+                return self._err(400, "请输入触发价")
+            if price <= 0:
+                return self._err(400, "触发价必须大于 0")
+            last = None
+            close = chart.get("close") or []
+            idx = int(chart.get("reveal_end") or 0)
+            if 0 <= idx < len(close) and close[idx] is not None:
+                last = float(close[idx])
+            if last:
+                if kind == "breakout" and price <= last + 1e-9:
+                    return self._err(400, f"突破买入价需高于当前价 {last}")
+                if kind == "pullback" and price >= last - 1e-9:
+                    return self._err(400, f"回调买入价需低于当前价 {last}")
+            session["order"] = {"type": kind, "price": round(price, 3),
+                                "ts": time.time()}
+            _write_train_raw(raw)
+            return self._json({"ok": True, "order": session["order"]})
+
     def _train_end(self, body: dict):
         sid = str(body.get("session_id") or "").strip()
         if not sid:
@@ -2734,6 +2906,7 @@ class Handler(BaseHTTPRequestHandler):
                 session["settle_idx"] = int(ch.get("reveal_end") or 0)
                 raw["capital"] = _train_stats(session)["equity"]
             session["status"] = "ended"
+            session.pop("order", None)
             _write_train_raw(raw)
             return self._json(_train_session_public(session, include_chart=True))
 
