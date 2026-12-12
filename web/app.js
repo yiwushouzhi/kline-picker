@@ -83,6 +83,7 @@
       metaEdit: false,      // 建仓记录表单是否打开
       metaMode: "",         // buy 直接买入 / order 挂条件单
       metaDraft: null,      // 上次填写内容，方便复用
+      configLoaded: false,  // 已保存的训练配置是否已填回表单
       curve: null,          // 最近一次资金曲线数据
       curveSel: "",
       meta: {},
@@ -1483,6 +1484,12 @@
   }
 
   // ---------------- 双盲训练 ----------------
+  function syncTrainPoolUI() {
+    const custom = $("trainPoolSel").value === "custom";
+    $("trainExclBox").classList.toggle("hidden", custom);
+    $("trainCodes").classList.toggle("hidden", !custom);
+  }
+
   function trainReadPool() {
     if ($("trainPoolSel").value === "custom") {
       const codes = ($("trainCodes").value || "")
@@ -1495,6 +1502,52 @@
       excl[k] = $("trainExcl_" + k).checked;
     });
     return { mode: "all", exclude: excl };
+  }
+
+  // 当前表单 → 配置对象（保存与开始训练共用）
+  function trainCollectConfig() {
+    return {
+      pool: trainReadPool(),
+      date_start: $("trainDateStart").value.trim(),
+      date_end: $("trainDateEnd").value.trim(),
+      pre_bars: +$("trainPreBars").value || 60,
+      forward_days: +$("trainFwd").value || 120,
+      base: +$("trainBase").value || 100000,
+    };
+  }
+
+  // 把已保存的配置填回表单（只填有值的项，其余保留默认）
+  function trainApplyConfig(cfg) {
+    if (!cfg || typeof cfg !== "object") return;
+    const pool = cfg.pool || {};
+    if (pool.mode === "custom" || pool.mode === "all") {
+      $("trainPoolSel").value = pool.mode;
+      if (pool.mode === "custom") {
+        $("trainCodes").value = (pool.codes || []).join(",");
+      } else if (pool.exclude) {
+        ["st", "star", "chinext", "bse"].forEach((k) => {
+          if (k in pool.exclude) $("trainExcl_" + k).checked = !!pool.exclude[k];
+        });
+      }
+      syncTrainPoolUI();
+    }
+    if (cfg.date_start) $("trainDateStart").value = cfg.date_start;
+    if (cfg.date_end) $("trainDateEnd").value = cfg.date_end;
+    if (cfg.pre_bars) $("trainPreBars").value = cfg.pre_bars;
+    if (cfg.forward_days) $("trainFwd").value = cfg.forward_days;
+    if (cfg.base) $("trainBase").value = cfg.base;
+  }
+
+  async function saveTrainConfig(showToast) {
+    try {
+      await api("/api/train/config", {
+        method: "POST",
+        body: JSON.stringify({ config: trainCollectConfig() }),
+      });
+      if (showToast) toast("训练配置已保存，下次自动带出");
+    } catch (e) {
+      if (showToast && !(e instanceof AuthError)) toast(e.message || "保存失败");
+    }
   }
 
   function trainCloseOf(chart, date) {
@@ -1655,6 +1708,10 @@
       if (!$("trainPreBars").value) $("trainPreBars").value = resp.pre_bars_default || 60;
       if (!$("trainFwd").value) $("trainFwd").value = resp.forward_default || 120;
       if (!$("trainBase").value) $("trainBase").value = resp.base_default || 100000;
+      if (!S.train.configLoaded) {
+        S.train.configLoaded = true;
+        if (resp.config) trainApplyConfig(resp.config);
+      }
       renderTrainHistory();
       loadTrainCurve().catch(() => {});
       $("trainStatus").textContent = "";
@@ -1916,6 +1973,7 @@
           base: +$("trainBase").value || 100000,
         }),
       });
+      saveTrainConfig(false);   // 开始训练即记住这套配置
       openTrainChart(resp);
       await loadTrainHistory();
     } catch (e) {
@@ -3677,17 +3735,14 @@
     });
 
     // ---- 双盲训练 ----
-    $("trainPoolSel").addEventListener("change", () => {
-      const custom = $("trainPoolSel").value === "custom";
-      $("trainExclBox").classList.toggle("hidden", custom);
-      $("trainCodes").classList.toggle("hidden", !custom);
-    });
+    $("trainPoolSel").addEventListener("change", syncTrainPoolUI);
     ["trainDateStart", "trainDateEnd"].forEach((id) => {
       const el = $(id);
       el.addEventListener("click", () => openDatePicker(el));
       el.addEventListener("focus", () => openDatePicker(el));
     });
     $("btnTrainStart").addEventListener("click", startTraining);
+    $("btnTrainCfgSave").addEventListener("click", () => saveTrainConfig(true));
     $("btnTrainCfgFold").addEventListener("click", () => {
       const hidden = $("trainCfgBody").classList.toggle("hidden");
       $("btnTrainCfgFold").textContent = hidden ? "展开" : "收起";

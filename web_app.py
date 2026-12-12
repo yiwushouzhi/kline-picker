@@ -2210,6 +2210,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_end(body)
         if path == "/api/train/reset":
             return self._train_reset(body)
+        if path == "/api/train/config":
+            return self._train_config_save(body)
         if path == "/api/train/delete":
             return self._train_delete(body)
         if path == "/api/favorites/add":
@@ -2642,7 +2644,46 @@ class Handler(BaseHTTPRequestHandler):
             "base_default": TRAIN_BASE_DEFAULT,
             "pre_bars_default": TRAIN_PRE_BARS_DEFAULT,
             "forward_default": TRAIN_FWD_BARS_DEFAULT,
+            "config": _load_settings().get("train_config") or {},
         })
+
+    def _train_config_save(self, body: dict):
+        """保存训练配置（选股范围/日期/K线数/本金），下次自动带出。"""
+        cfg = body.get("config")
+        if not isinstance(cfg, dict):
+            return self._err(400, "参数错误")
+        clean: dict = {}
+        pool = cfg.get("pool")
+        if isinstance(pool, dict):
+            p = {"mode": "custom" if pool.get("mode") == "custom" else "all"}
+            if p["mode"] == "custom":
+                codes = [str(c).strip() for c in (pool.get("codes") or [])][:2000]
+                p["codes"] = [c for c in codes if c.isdigit() and len(c) == 6]
+            else:
+                ex = pool.get("exclude") or {}
+                p["exclude"] = {k: bool(ex.get(k, True))
+                                for k in ("st", "star", "chinext", "bse")}
+            clean["pool"] = p
+        for k in ("date_start", "date_end"):
+            v = str(cfg.get(k) or "").strip()[:10]
+            if len(v) == 10 and v[4] == "-" and v[7] == "-":
+                clean[k] = v
+        for k, lo, hi in (("pre_bars", 10, 400), ("forward_days", 20, 600)):
+            try:
+                n = int(cfg.get(k))
+            except (TypeError, ValueError):
+                continue
+            clean[k] = max(lo, min(hi, n))
+        try:
+            base = float(cfg.get("base"))
+            if base >= 1000:
+                clean["base"] = base
+        except (TypeError, ValueError):
+            pass
+        settings = _load_settings()
+        settings["train_config"] = clean
+        _save_settings(settings)
+        return self._json({"ok": True, "config": clean})
 
     def _train_round_detail(self, q: dict):
         rid = (q.get("id") or [""])[0].strip()
