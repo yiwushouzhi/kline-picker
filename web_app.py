@@ -495,51 +495,63 @@ def _train_stats(session: dict) -> dict:
 
 
 def _train_equity_curve(session: dict) -> dict:
-    """按已揭示K线逐日计算账户权益，用于资金成长曲线。"""
-    chart = session.get("chart") or {}
-    dates = chart.get("dates") or []
-    close = chart.get("close") or []
+    """账户权益随每一笔交易（建仓→平仓）变化的曲线。"""
     base = float(session.get("base") or TRAIN_BASE_DEFAULT)
-    if not dates:
-        return {"base": base, "dates": [], "values": []}
-    match = int(chart.get("match_idx") or 0)
-    if session.get("status") == "ended" and session.get("settle_idx") is not None:
-        end = int(session["settle_idx"])
-    else:
-        end = int(chart.get("reveal_end") or 0)
-    end = max(match, min(len(dates) - 1, end))
-    by_date: dict = {}
-    for t in sorted(session.get("trades") or [],
-                    key=lambda t: (t.get("date", ""), t.get("ts", 0))):
-        d = t.get("date")
-        if d:
-            by_date.setdefault(d, []).append(t)
-    cash = base
-    shares = 0.0
-    out_dates, out_vals = [], []
-    for i in range(match, end + 1):
-        d = dates[i]
-        for t in by_date.get(d, []):
-            px = t.get("price")
-            if px is None and i < len(close):
-                px = close[i]
+    cap = base
+    values = [round(base, 2)]
+    labels = ["起点"]
+    for r in _train_rounds(session):
+        try:
+            ret = float(r.get("ret") or 0) / 100.0
+        except (TypeError, ValueError):
+            continue
+        cap = cap * (1 + ret)
+        values.append(round(cap, 2))
+        label = r.get("sell_date") or r.get("buy_date") or ""
+        if r.get("status") == "holding":
+            label += "（持仓中）"
+        labels.append(label)
+    return {"base": round(base, 2), "dates": labels, "values": values,
+            "trades": len(values) - 1}
+
+
+def _train_account_curve(raw: dict) -> dict:
+    """全部训练按时间顺序累计的账户总资金曲线（每笔交易一个点）。"""
+    sessions = sorted(raw.get("sessions") or [],
+                      key=lambda s: s.get("created") or 0)
+    if not sessions:
+        return {"base": float(raw.get("capital") or TRAIN_BASE_DEFAULT),
+                "values": [], "dates": []}
+    cap = float(sessions[0].get("base") or TRAIN_BASE_DEFAULT)
+    base = cap
+    values = [round(cap, 2)]
+    labels = ["起点"]
+    n_trades = 0
+    for s in sessions:
+        # 以每局实际本金为准（重置资金后自动接上）
+        sb = float(s.get("base") or cap)
+        if abs(sb - cap) > 0.01:
+            cap = sb
+            values.append(round(cap, 2))
+            labels.append("本金")
+        try:
+            rounds = _train_rounds(s)
+        except Exception:  # noqa: BLE001
+            continue
+        for r in rounds:
             try:
-                px = float(px)
+                ret = float(r.get("ret") or 0) / 100.0
             except (TypeError, ValueError):
-                px = 0.0
-            if px <= 0:
                 continue
-            if t.get("action") == "buy" and shares <= 0 and cash > 0:
-                shares = cash / px
-                cash = 0.0
-            elif t.get("action") == "sell" and shares > 0:
-                cash = shares * px
-                shares = 0.0
-        c = close[i] if i < len(close) else None
-        eq = cash + shares * float(c) if (shares > 0 and c) else cash
-        out_dates.append(d)
-        out_vals.append(round(eq, 2))
-    return {"base": round(base, 2), "dates": out_dates, "values": out_vals}
+            cap = cap * (1 + ret)
+            values.append(round(cap, 2))
+            label = r.get("sell_date") or r.get("buy_date") or ""
+            if r.get("status") == "holding":
+                label += "（持仓中）"
+            labels.append(label)
+            n_trades += 1
+    return {"base": round(base, 2), "dates": labels, "values": values,
+            "trades": n_trades}
 
 
 def _train_auto_buy(session: dict, old_idx: int, new_idx: int):
@@ -2618,19 +2630,24 @@ class Handler(BaseHTTPRequestHandler):
         return self._err(404, "训练记录不存在")
 
     def _train_curve(self, q: dict):
-        """资金成长曲线：按已揭示（或结算）K线逐日权益。"""
+        """资金成长曲线：默认全部训练按笔累计，也可看单局。"""
         sid = (q.get("id") or [""])[0].strip()
-        if not sid:
-            return self._err(400, "缺少会话ID")
         with _train_lock:
             raw = _read_train_raw()
+        if not sid or sid == "account":
+            curve = _train_account_curve(raw)
+            return self._json({"id": "account", "status": "account",
+                               "start_date": "", "base": curve["base"],
+                               "dates": curve["dates"], "values": curve["values"],
+                               "trades": curve.get("trades", 0)})
         for s in raw.get("sessions") or []:
             if s.get("id") == sid:
                 curve = _train_equity_curve(s)
                 return self._json({"id": sid, "status": s.get("status"),
                                    "start_date": s.get("start_date"),
                                    "base": curve["base"], "dates": curve["dates"],
-                                   "values": curve["values"]})
+                                   "values": curve["values"],
+                                   "trades": curve.get("trades", 0)})
         return self._err(404, "训练记录不存在")
 
     def _train_start(self, body: dict):

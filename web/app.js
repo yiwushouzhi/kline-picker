@@ -1737,12 +1737,16 @@
       `<div class="ts-cell"><b class="${avgRet >= 0 ? "pos" : "neg"}">${trainFmtPct(avgRet)}</b><span>平均每笔</span></div>`;
   }
 
-  // ---- 资金成长曲线 ----
+  // ---- 资金成长曲线（每笔交易一个点） ----
   async function loadTrainCurve() {
     const sel = $("curveSel");
     if (!sel) return;
     const sessions = S.train.sessions || [];
     sel.innerHTML = "";
+    const acc = document.createElement("option");
+    acc.value = "account";
+    acc.textContent = `全部交易 · 账户总资金`;
+    sel.appendChild(acc);
     sessions.forEach((s) => {
       const op = document.createElement("option");
       op.value = s.id;
@@ -1751,26 +1755,22 @@
       op.textContent = `${s.id} ${s.start_date} ${tag} ${trainFmtPct(s.return || 0)}`;
       sel.appendChild(op);
     });
-    if (!sessions.length) {
-      S.train.curve = null;
-      $("curveMode").textContent = "";
-      drawTrainCurve(null);
-      $("curveInfo").innerHTML = "";
-      return;
-    }
-    let pick = S.train.curveSel;
-    if (!pick || !sessions.some((s) => s.id === pick)) {
-      const active = sessions.find((s) => s.status === "active");
-      pick = active ? active.id : sessions[0].id;
-    }
+    let pick = S.train.curveSel || "account";
+    if (pick !== "account" && !sessions.some((s) => s.id === pick)) pick = "account";
     S.train.curveSel = pick;
     sel.value = pick;
     if ($("viewTrain").classList.contains("hidden")) return;
     try {
       const r = await api("/api/train/curve?id=" + encodeURIComponent(pick));
       if (S.train.curveSel !== r.id) return;
-      $("curveMode").textContent = r.status === "active"
-        ? "进行中，随揭晓更新" : "已结束";
+      const n = r.trades != null ? r.trades : Math.max(0, (r.values || []).length - 1);
+      if (r.id === "account") {
+        $("curveMode").textContent =
+          `全部 ${sessions.length} 局 · 共 ${n} 笔交易，按训练顺序累计`;
+      } else {
+        $("curveMode").textContent = r.status === "active"
+          ? `本局 ${n} 笔交易（进行中，含浮动盈亏）` : `本局 ${n} 笔交易`;
+      }
       S.train.curve = r;
       drawTrainCurve(r);
       renderCurveInfo(r);
@@ -1797,7 +1797,7 @@
       ctx.font = "12px -apple-system, sans-serif";
       ctx.textAlign = "center";
       ctx.textBaseline = "middle";
-      ctx.fillText("揭示两根以上K线后显示资金曲线", w / 2, h / 2);
+      ctx.fillText("完成一笔交易后显示资金曲线", w / 2, h / 2);
       return;
     }
     const base = +c.base || vals[0];
@@ -1843,9 +1843,18 @@
     ctx.lineWidth = 1.6;
     ctx.lineJoin = "round";
     ctx.stroke();
+    // 每笔交易点（点少时标出来，方便看单笔波动）
+    if (vals.length <= 60) {
+      ctx.fillStyle = color;
+      for (let i = 0; i < vals.length; i++) {
+        ctx.beginPath();
+        ctx.arc(x(i), y(vals[i]), i === vals.length - 1 ? 3 : 1.8, 0, Math.PI * 2);
+        ctx.fill();
+      }
+    }
     // 末端点
     ctx.beginPath();
-    ctx.arc(x(vals.length - 1), y(vals[vals.length - 1]), 2.6, 0, Math.PI * 2);
+    ctx.arc(x(vals.length - 1), y(vals[vals.length - 1]), 3, 0, Math.PI * 2);
     ctx.fillStyle = color;
     ctx.fill();
   }
@@ -1869,7 +1878,7 @@
       `<div class="ts-cell"><b class="${ret >= 0 ? "pos" : "neg"}">${trainFmtPct(ret)}</b><span>收益率</span></div>` +
       `<div class="ts-cell"><b>${trainFmtCapital(peak)}</b><span>最高</span></div>` +
       `<div class="ts-cell"><b>${mdd.toFixed(1)}%</b><span>最大回撤</span></div>` +
-      `<div class="ts-cell"><b>${vals.length}</b><span>K线数</span></div>`;
+      `<div class="ts-cell"><b>${r.trades != null ? r.trades : Math.max(0, vals.length - 1)}</b><span>交易笔数</span></div>`;
   }
 
   async function startTraining() {
@@ -3580,6 +3589,18 @@
       el.addEventListener("focus", () => openDatePicker(el));
     });
     $("btnTrainStart").addEventListener("click", startTraining);
+    $("btnTrainCfgFold").addEventListener("click", () => {
+      const hidden = $("trainCfgBody").classList.toggle("hidden");
+      $("btnTrainCfgFold").textContent = hidden ? "展开" : "收起";
+    });
+    $("btnCurveFold").addEventListener("click", () => {
+      const hidden = $("curveBody").classList.toggle("hidden");
+      $("btnCurveFold").textContent = hidden ? "展开" : "收起";
+      if (!hidden) {
+        if (S.train.curve) requestAnimationFrame(() => drawTrainCurve(S.train.curve));
+        else loadTrainCurve().catch(() => {});
+      }
+    });
     $("btnTrainRefresh").addEventListener("click", () => loadTrainHistory().catch(() => {}));
     $("btnTrainReset").addEventListener("click", resetTrainCapital);
     $("histPrev").addEventListener("click", () => {

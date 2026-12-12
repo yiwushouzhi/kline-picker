@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261212b">
+<link rel="stylesheet" href="/static/style.css?v=20261212c">
 </head>
 <body class="theme-dark density-normal">
 
@@ -167,40 +167,44 @@
     <!-- 双盲训练 -->
     <section id="viewTrain" class="view hidden">
       <div class="card">
-        <div class="card-head"><span>训练配置</span></div>
-        <div class="field-row">
-          <label>选股范围</label>
-          <select id="trainPoolSel">
-            <option value="all">全部A股</option>
-            <option value="custom">自定义代码</option>
-          </select>
+        <div class="card-head"><span>训练配置</span>
+          <button id="btnTrainCfgFold" class="link">收起</button>
         </div>
-        <div id="trainExclBox" class="chips">
-          <label class="chip"><input type="checkbox" id="trainExcl_st" checked>剔除ST</label>
-          <label class="chip"><input type="checkbox" id="trainExcl_star" checked>剔除科创板</label>
-          <label class="chip"><input type="checkbox" id="trainExcl_chinext" checked>剔除创业板</label>
-          <label class="chip"><input type="checkbox" id="trainExcl_bse" checked>剔除北证</label>
+        <div id="trainCfgBody">
+          <div class="field-row">
+            <label>选股范围</label>
+            <select id="trainPoolSel">
+              <option value="all">全部A股</option>
+              <option value="custom">自定义代码</option>
+            </select>
+          </div>
+          <div id="trainExclBox" class="chips">
+            <label class="chip"><input type="checkbox" id="trainExcl_st" checked>剔除ST</label>
+            <label class="chip"><input type="checkbox" id="trainExcl_star" checked>剔除科创板</label>
+            <label class="chip"><input type="checkbox" id="trainExcl_chinext" checked>剔除创业板</label>
+            <label class="chip"><input type="checkbox" id="trainExcl_bse" checked>剔除北证</label>
+          </div>
+          <input id="trainCodes" class="hidden" placeholder="600000,000001,300750">
+          <div class="field-row">
+            <label>起点日期</label>
+          </div>
+          <div class="date-row">
+            <input type="text" id="trainDateStart" class="date-input" readonly inputmode="none" placeholder="起">
+            <span class="to">至</span>
+            <input type="text" id="trainDateEnd" class="date-input" readonly inputmode="none" placeholder="止">
+          </div>
+          <div class="hint">起点日期范围内随机选一个交易日作为起点；不显示股票名称和未来K线。</div>
+          <div class="row2">
+            <div class="field-row"><label>起点前K线</label><input id="trainPreBars" type="number" min="10" max="400" value="60"></div>
+            <div class="field-row"><label>训练K线</label><input id="trainFwd" type="number" min="20" max="600" value="120"></div>
+          </div>
+          <div class="hint">起点前K线：起点之前展示多少根历史K线，用于看趋势，不参与盈亏。训练K线：起点之后最多走多少根，走完即揭晓。</div>
+          <div class="field-row"><label>重置本金</label><input id="trainBase" type="number" min="1000" step="1000" value="100000"></div>
+          <div class="hint">每局自动结转：新一局的本金 = 上一局结束时的总资金。点"重置资金"才会用这里的本金重新开始。</div>
         </div>
-        <input id="trainCodes" class="hidden" placeholder="600000,000001,300750">
-        <div class="field-row">
-          <label>起点日期</label>
-        </div>
-        <div class="date-row">
-          <input type="text" id="trainDateStart" class="date-input" readonly inputmode="none" placeholder="起">
-          <span class="to">至</span>
-          <input type="text" id="trainDateEnd" class="date-input" readonly inputmode="none" placeholder="止">
-        </div>
-        <div class="hint">起点日期范围内随机选一个交易日作为起点；不显示股票名称和未来K线。</div>
-        <div class="row2">
-          <div class="field-row"><label>起点前K线</label><input id="trainPreBars" type="number" min="10" max="400" value="60"></div>
-          <div class="field-row"><label>训练K线</label><input id="trainFwd" type="number" min="20" max="600" value="120"></div>
-        </div>
-        <div class="hint">起点前K线：起点之前展示多少根历史K线，用于看趋势，不参与盈亏。训练K线：起点之后最多走多少根，走完即揭晓。</div>
-        <div class="field-row"><label>重置本金</label><input id="trainBase" type="number" min="1000" step="1000" value="100000"></div>
-        <div class="hint">每局自动结转：新一局的本金 = 上一局结束时的总资金。点"重置资金"才会用这里的本金重新开始。</div>
-        <button id="btnTrainStart" class="primary wide">开始训练</button>
-        <div id="trainStatus" class="status muted"></div>
       </div>
+      <button id="btnTrainStart" class="primary wide">开始训练</button>
+      <div id="trainStatus" class="status muted"></div>
 
       <div id="trainStatsCard" class="card hidden">
         <div class="card-head"><span>本次战绩</span>
@@ -220,14 +224,17 @@
 
       <div class="card" id="trainCurveCard">
         <div class="card-head"><span>资金曲线</span>
-          <span id="curveMode" class="muted small"></span>
+          <button id="btnCurveFold" class="link">收起</button>
         </div>
-        <div class="field-row">
-          <label>查看</label>
-          <select id="curveSel"></select>
+        <div id="curveBody">
+          <div class="field-row">
+            <label>查看</label>
+            <select id="curveSel"></select>
+          </div>
+          <canvas id="curveCanvas" class="curve-canvas"></canvas>
+          <div id="curveMode" class="hint"></div>
+          <div id="curveInfo" class="train-stats"></div>
         </div>
-        <canvas id="curveCanvas" class="curve-canvas"></canvas>
-        <div id="curveInfo" class="train-stats"></div>
       </div>
       <div class="list-head">
         <span>训练历史 <b id="trainHistCount">0</b></span>
@@ -577,7 +584,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261212b"></script>
-<script src="/static/app.js?v=20261212b"></script>
+<script src="/static/chart.js?v=20261212c"></script>
+<script src="/static/app.js?v=20261212c"></script>
 </body>
 </html>
