@@ -3057,14 +3057,25 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, "触发价必须大于 0")
             last = None
             close = chart.get("close") or []
+            dates = chart.get("dates") or []
             idx = int(chart.get("reveal_end") or 0)
+            # 以用户图上实际看到的最新揭示K线为准：服务端 reveal_end 只增不减，
+            # 多端/重开页面时可能比本地更靠后，直接用它会拿到更晚的收盘价，
+            # 导致“突破价已高于当前价却被拒”。
+            try:
+                client_rev = int(body.get("reveal_end"))
+                idx = max(0, min(idx, client_rev))
+            except (TypeError, ValueError):
+                pass
             if 0 <= idx < len(close) and close[idx] is not None:
                 last = float(close[idx])
+            ref_day = dates[idx] if 0 <= idx < len(dates) else ""
             if last:
+                tip = f"{last}（{ref_day} 收盘）" if ref_day else str(last)
                 if kind == "breakout" and price <= last + 1e-9:
-                    return self._err(400, f"突破买入价需高于当前价 {last}")
+                    return self._err(400, f"突破买入价需高于当前价 {tip}")
                 if kind == "pullback" and price >= last - 1e-9:
-                    return self._err(400, f"回调买入价需低于当前价 {last}")
+                    return self._err(400, f"回调买入价需低于当前价 {tip}")
             order = {"type": kind, "price": round(price, 3), "ts": time.time()}
             meta = _train_meta(body.get("meta"))
             if meta:

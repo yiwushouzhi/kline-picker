@@ -2398,6 +2398,7 @@
           type: S.train.orderType,
           price: +(+S.train.orderPrice).toFixed(2),
           meta: meta || null,
+          reveal_end: ((S.chart && S.chart.state()) || {}).revealEnd,
         }),
       });
       S.train.session.order = r.order;
