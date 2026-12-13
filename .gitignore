@@ -18,6 +18,10 @@ drawings/
 favorites.json
 patterns.json
 notes.json
+ratings.json
+grades.json
+plans.json
+train_sessions.json
 check16.png
 web_settings.json
 web_password.txt

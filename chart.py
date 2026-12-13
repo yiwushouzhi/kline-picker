@@ -54,6 +54,11 @@ DRAW_COLORS_LIGHT = {
 AXIS_W = 64
 DATE_H = 22
 MIN_BARS = 5.0
+# 训练图配色：买点琥珀、卖点天蓝、止盈红、止损绿、买入线灰、条件单紫
+TRAIN_COLORS = {"buy": "#f0b429", "sell": "#4cc3ff", "take": "#d94b4b",
+                "stop": "#2f9e6f", "buy_line": "#9096a0", "order": "#a86fd6"}
+TRAIN_COLORS_LIGHT = {"buy": "#b87700", "sell": "#16707c", "take": "#c0343d",
+                      "stop": "#1f7a52", "buy_line": "#5a6472", "order": "#7b3fa0"}
 
 
 class KLineChart(QWidget):
@@ -121,6 +126,10 @@ class KLineChart(QWidget):
         # 叠加品种（指数/板块日K）
         self._overlay: dict | None = None  # {code,name,kind,bars:{date:(o,h,l,c)}}
         self._loading_text = ""         # 数据加载中的占位提示
+        # 训练用标记：买卖点、止盈止损横线、条件单触发线
+        self._markers: list = []        # [{idx,price,type:buy/sell}]
+        self._train_levels: dict | None = None   # {buy,take,stop}
+        self._order_line: dict | None = None     # {price,type:breakout/pullback}
 
     def set_bg(self, color):
         """设置背景色；网格/文字/划线等辅助色按明暗自动适配。"""
@@ -314,6 +323,9 @@ class KLineChart(QWidget):
         self._day_breaks = []
         self._match_idx = -1
         self._cursor = -1
+        self._markers = []
+        self._train_levels = None
+        self._order_line = None
 
     def clear(self):
         self._dates = []
@@ -338,6 +350,12 @@ class KLineChart(QWidget):
         if self._mode == "day" and 0 <= self._reveal_end < len(self._dates):
             return str(self._dates[self._reveal_end])[:10]
         return ""
+
+    def reveal_index(self) -> int:
+        """日K模式下当前揭示到的 bar 索引（-1=无数据）。"""
+        if self._mode != "day" or not self._dates:
+            return -1
+        return int(self._reveal_end)
 
     def cursor_date(self) -> str:
         """日K模式下光标所在日期；无光标时退回揭示日。"""
@@ -539,6 +557,41 @@ class KLineChart(QWidget):
         self._rr_draft = None
         self._rr_step = 0
         self._sel_drawing = -1
+        self.update()
+
+    # ---------------- 训练：买卖标记 / 止盈止损 / 条件单 ----------------
+    def set_markers(self, markers):
+        """训练成交标记：[{idx, price, type: 'buy'|'sell'}]。"""
+        self._markers = [dict(m) for m in (markers or [])]
+        self.update()
+
+    def markers(self):
+        return [dict(m) for m in self._markers]
+
+    def set_levels(self, levels):
+        """持仓价位横线：{buy, take, stop}；传 None 清除。"""
+        self._train_levels = dict(levels) if levels else None
+        self.update()
+
+    def levels(self):
+        return dict(self._train_levels) if self._train_levels else None
+
+    def set_order(self, order):
+        """条件单触发线：{price, type: 'breakout'|'pullback'}；传 None 清除。"""
+        self._order_line = dict(order) if order else None
+        self.update()
+
+    def set_reveal(self, idx: int):
+        """把揭示范围直接定位到第 idx 根（训练按会话进度恢复）。"""
+        if self._mode != "day" or not self._dates:
+            return
+        idx = max(0, min(int(idx), len(self._dates) - 1))
+        self._reveal_end = idx
+        if self._cursor > idx:
+            self._cursor = idx
+        self._bars_visible = float(min(80, max(20, idx + 1)))
+        self._left_f = max(0.0, idx - self._bars_visible + 1)
+        self._clamp_view()
         self.update()
 
     # ---------------- 文字标注：图上就地输入 ----------------
@@ -1337,6 +1390,8 @@ class KLineChart(QWidget):
                            QPointF(mx, my - 6)])
 
         # 用户画线 / 文字标注
+        self._paint_train_levels(p, x, y, pr, bw)
+        self._paint_markers(p, x, y)
         self._paint_drawings(p, x, y, pr)
 
         # 十字光标（K线模式，鼠标悬停/左右键移动）
@@ -1383,6 +1438,95 @@ class KLineChart(QWidget):
                        Qt.AlignCenter, label)
 
         self._draw_header(p, pr)
+
+    def _train_color(self, key: str) -> QColor:
+        return QColor((TRAIN_COLORS_LIGHT if self._is_light else TRAIN_COLORS)[key])
+
+    def _hline_label(self, p: QPainter, pr: QRectF, py: float,
+                     text: str, color: QColor):
+        """价位线左侧标签（带背景，避免压在K线上看不清）。"""
+        fm = p.fontMetrics()
+        w = fm.horizontalAdvance(text) + 10
+        rect = QRectF(pr.left() + 2, py - 9, w, 18)
+        bg = QColor(self._bg)
+        bg.setAlpha(230)
+        p.fillRect(rect, bg)
+        p.setPen(QPen(color, 1))
+        p.drawRect(rect)
+        p.setPen(color)
+        p.drawText(rect, Qt.AlignCenter, text)
+
+    def _paint_train_levels(self, p: QPainter, x, y, pr: QRectF, bw: float):
+        """训练用价位横线：止盈 / 买入 / 止损 / 条件单触发线。"""
+        items = []
+        lv = self._train_levels
+        if lv:
+            for key, label, ck in (("take", "止盈", "take"), ("buy", "买入", "buy_line"),
+                                   ("stop", "止损", "stop")):
+                try:
+                    price = float(lv.get(key))
+                except (TypeError, ValueError):
+                    continue
+                items.append((price, label, self._train_color(ck)))
+        od = self._order_line
+        if od:
+            try:
+                price = float(od.get("price"))
+            except (TypeError, ValueError):
+                price = None
+            if price:
+                label = "条件单" + ("突破" if od.get("type") == "breakout" else "回调")
+                items.append((price, label, self._train_color("order")))
+        if not items or not self._dates:
+            return
+        right_x = x(self._right()) + bw / 2
+        for price, label, color in items:
+            if not math.isfinite(price):
+                continue
+            py = y(price)
+            if py < pr.top() or py > pr.bottom():
+                continue
+            p.setPen(QPen(color, 1, Qt.DashLine))
+            p.drawLine(QPointF(pr.left(), py), QPointF(right_x, py))
+            self._hline_label(p, pr, py, f"{label} {price:.2f}", color)
+
+    def _paint_markers(self, p: QPainter, x, y):
+        """训练成交标记：买点画在最低价下方，卖点画在最高价上方。"""
+        if not self._markers or self._mode != "day":
+            return
+        fm = p.fontMetrics()
+        for m in self._markers:
+            try:
+                i = int(m.get("idx", -1))
+                price = float(m.get("price"))
+            except (TypeError, ValueError):
+                continue
+            if not (0 <= i < len(self._dates)) or i > self._reveal_end:
+                continue
+            buy = m.get("type") == "buy"
+            color = self._train_color("buy" if buy else "sell")
+            px = x(i)
+            base = float(self._l[i]) if buy else float(self._h[i])
+            if not math.isfinite(base):
+                continue
+            if buy:
+                py = y(base) + 10
+                p.setBrush(color)
+                p.setPen(Qt.NoPen)
+                p.drawPolygon([QPointF(px - 6, py), QPointF(px + 6, py),
+                               QPointF(px, py - 8)])
+                ly = py + 1
+            else:
+                py = y(base) - 10
+                p.setBrush(color)
+                p.setPen(Qt.NoPen)
+                p.drawPolygon([QPointF(px - 6, py), QPointF(px + 6, py),
+                               QPointF(px, py + 8)])
+                ly = py - 18
+            label = "买" if buy else "卖"
+            tw = fm.horizontalAdvance(label) + 2
+            p.setPen(color)
+            p.drawText(QRectF(px - tw / 2, ly, tw, 16), Qt.AlignCenter, label)
 
     def _paint_overlay(self, p, x, y, i0, i1, pr, lo, hi):
         """叠加指数/板块日K：按可视区自身高低点缩放到价格窗，绘制细蜡烛。"""

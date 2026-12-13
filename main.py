@@ -1362,6 +1362,7 @@ class MainWindow(QMainWindow):
 
         QApplication.instance().installEventFilter(self)
         self._build_appearance_menu()
+        self._build_train_menu()
         geo = self.settings.value("win_geometry")
         if geo is not None:
             self.restoreGeometry(geo)
@@ -1380,6 +1381,22 @@ class MainWindow(QMainWindow):
         self.statusBar().showMessage("就绪")
 
     # ---------------- 外观 ----------------
+    def _build_train_menu(self):
+        menu = self.menuBar().addMenu("训练")
+        act = menu.addAction("双盲K线训练…")
+        act.triggered.connect(self._open_train)
+
+    def _open_train(self):
+        """打开电脑端双盲训练窗口（与手机版同一套规则）。"""
+        from train_dialog import TrainDialog
+        dlg = getattr(self, "_train_dlg", None)
+        if dlg is None:
+            dlg = TrainDialog(self, self.settings)
+            self._train_dlg = dlg
+        dlg.show()
+        dlg.raise_()
+        dlg.activateWindow()
+
     def _build_appearance_menu(self):
         menu = self.menuBar().addMenu("外观")
         mt = menu.addMenu("主题")
@@ -2386,6 +2403,9 @@ class MainWindow(QMainWindow):
             self._drag_moved = False
             self._drag_start = None
         if et == QEvent.KeyPress:
+            # 焦点在其它窗口（如训练窗口）时不抢全局快捷键
+            if QApplication.activeWindow() is not self:
+                return False
             ke: QKeyEvent = ev
             focus = QApplication.focusWidget()
             if focus is self.ed_desc and ke.matches(QKeySequence.Paste):
