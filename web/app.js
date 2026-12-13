@@ -1704,7 +1704,15 @@
     S.train.holding = s.holding;
     const buyBtn = $("trainBuy"), sellBtn = $("trainSell");
     if (buyBtn) buyBtn.disabled = s.holding || S.train.metaEdit;
-    if (sellBtn) sellBtn.disabled = !s.holding;
+    // T+1：买入当天（含条件单成交当日）不能卖出，禁用卖出按钮
+    const curDate = idx != null && S.train.chart.dates
+      ? S.train.chart.dates[idx] : null;
+    const buyToday = !!(s.open_position && curDate
+      && s.open_position.date === curDate);
+    if (sellBtn) {
+      sellBtn.disabled = !s.holding || buyToday;
+      sellBtn.title = buyToday ? "买入当天不能卖出（T+1）" : "";
+    }
     const hud = $("trainHud");
     hud.className = "train-hud " + (s.profit >= 0 ? "pos" : "neg");
     const pos = s.open_position;
@@ -2248,6 +2256,15 @@
     const btn = action === "buy" ? $("trainBuy") : $("trainSell");
     if (btn) btn.disabled = true;
     try {
+      if (action === "sell") {
+        // T+1：买入当天（含条件单成交当日）不能卖出
+        const live = trainComputeStats(S.train.chart,
+          S.train.session.trades || [], S.train.session.base, st.revealEnd);
+        if (live.open_position && live.open_position.date === st.date) {
+          toast("买入当天不能卖出，请下一日再操作");
+          return;
+        }
+      }
       const resp = await api("/api/train/trade", {
         method: "POST",
         body: JSON.stringify({ session_id: S.train.session.id, action, date: st.date,

@@ -362,9 +362,13 @@ def _auto_execute(session: dict, old_idx: int, new_idx: int):
     stop = trade.get("stop_loss")
     if take is None and stop is None:
         return None
+    # T+1：买入当天不能卖出（含条件单成交当日），跳过买入K线及之前
+    buy_idx = dates.index(open_p["date"]) if open_p.get("date") in dates else -1
     for i in range(old_idx + 1, new_idx + 1):
         if i >= len(dates):
             break
+        if i <= buy_idx:
+            continue
         o = chart["open"][i]
         h = chart["high"][i]
         lo = chart["low"][i]
@@ -1600,6 +1604,12 @@ class TrainDialog(QDialog):
         if action == "sell" and not holding:
             self._status("当前空仓，无法卖出")
             return
+        if action == "sell":
+            # T+1：买入当天不能卖出（含条件单成交当日）
+            op = _stats(s).get("open_position")
+            if op and op.get("date") == date:
+                self._status("买入当天不能卖出，请下一日再操作")
+                return
         trades = s.setdefault("trades", [])
         n = len([t for t in trades if t.get("action") == action]) + 1
         trade = {"id": f"{s['id']}-{action.upper()}{n:02d}",
@@ -2254,7 +2264,13 @@ class TrainDialog(QDialog):
         active = self.active and not self.replaying
         busy = self.meta_editing or self.level_editing
         self.btn_buy.setEnabled(active and not self.holding and not busy)
-        self.btn_sell.setEnabled(active and self.holding and not busy)
+        op = st.get("open_position") if st else None
+        cur_date = self.chart.current_reveal_date() if self.chart else None
+        buy_today = bool(op and cur_date and op.get("date") == cur_date)
+        self.btn_sell.setEnabled(active and self.holding and not busy
+                                 and not buy_today)
+        self.btn_sell.setToolTip(
+            "买入当天不能卖出（T+1），请下一日再操作" if buy_today else "")
         self.btn_order.setEnabled(active and not self.holding and not busy
                                   and not self.order_editing)
         self.btn_next.setEnabled(active and not self.level_editing

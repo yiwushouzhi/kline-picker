@@ -692,9 +692,13 @@ def _train_auto_execute(session: dict, old_idx: int, new_idx: int):
     stop = trade.get("stop_loss")
     if take is None and stop is None:
         return None
+    # T+1：买入当天不能卖出（含条件单成交当日），跳过买入K线及之前
+    buy_idx = dates.index(open_p["date"]) if open_p.get("date") in dates else -1
     for i in range(old_idx + 1, new_idx + 1):
         if i >= len(dates):
             break
+        if i <= buy_idx:
+            continue
         o = chart["open"][i]
         h = chart["high"][i]
         lo = chart["low"][i]
@@ -3046,6 +3050,11 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(400, "已持仓，请先卖出")
             if action == "sell" and not holding:
                 return self._err(400, "当前空仓，无法卖出")
+            if action == "sell":
+                # T+1：买入当天不能卖出（含条件单成交当日）
+                op = _train_stats(session).get("open_position")
+                if op and op.get("date") == date:
+                    return self._err(400, "买入当天不能卖出，请下一日再操作")
             tid = f"{sid}-{action.upper()}{len([t for t in trades if t.get('action') == action]) + 1:02d}"
             trade = {"id": tid, "action": action, "date": date,
                      "price": price, "ts": time.time()}
