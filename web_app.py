@@ -1695,18 +1695,17 @@ def _overlay_disk_path(secid: str) -> str:
 _TX_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
 
 
-def _fetch_secid_kline_tencent(secid: str, beg_year: int, end_year: int):
+def _fetch_secid_kline_tencent(secid: str, years):
     """指数日K备用源：腾讯按年取，可覆盖 2004 年以来全部历史。"""
     parts = secid.split(".")
     if len(parts) != 2 or parts[0] not in ("0", "1"):
         return None
     symbol = ("sh" if parts[0] == "1" else "sz") + parts[1]
-    beg_year = max(2004, beg_year)
-    end_year = min(datetime.now().year, end_year)
-    if beg_year > end_year:
-        return None
+    this_year = datetime.now().year
     rows = []
-    for year in range(beg_year, end_year + 1):
+    for year in sorted({int(y) for y in years}):
+        if year < 2004 or year > this_year:
+            continue
         params = {"param": f"{symbol},day,{year}-01-01,{year}-12-31,640"}
         try:
             p = data._get_json(_TX_KLINE_URL, params, timeout=12)
@@ -1760,11 +1759,18 @@ def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
             return cached
     df = _fetch_secid_kline_em(code, secid, beg, end)
     if df is None or df.empty:
-        # 腾讯只补缓存没覆盖到的年份，避免每次全量重拉
-        from_year = need_beg
+        # 只补「本地缓存还缺的年份」，避免每次全量重拉
+        have = set()
+        end_day = str(end) if len(str(end)) == 8 else ""
+        if end_day:
+            end_day = f"{end_day[:4]}-{end_day[4:6]}-{end_day[6:8]}"
         if cached is not None and not cached.empty:
-            from_year = max(need_beg, int(str(cached["date"].iloc[0])[:4]))
-        df = _fetch_secid_kline_tencent(secid, from_year, need_end)
+            have = {int(str(x)[:4]) for x in cached["date"]}
+            # 当年数据可能还没更新到最新一日，强制重取当年
+            if end_day and str(cached["date"].iloc[-1])[:10] < end_day:
+                have.discard(need_end)
+        missing = [y for y in range(need_beg, need_end + 1) if y not in have]
+        df = _fetch_secid_kline_tencent(secid, missing) if missing else None
     if df is None or df.empty:
         df = _fetch_secid_kline_sina(code, secid)
     if df is not None and not df.empty:
