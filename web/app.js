@@ -1816,6 +1816,7 @@
           <div class="row-title">
             <span class="rc">${r.id}</span>
             <span class="badge${holding ? "" : " over"}">${holding ? "持仓中" : "已平仓"}</span>
+            ${r.note ? '<span class="badge">有笔记</span>' : ""}
           </div>
           <div class="row-sub"><span>${tag}</span><span>· ${buy}</span><span>· ${sell}</span></div>
           ${metaTxt ? `<div class="row-sub muted small"><span>${metaTxt}</span></div>` : ""}
@@ -2119,6 +2120,7 @@
     S.train.metaEdit = false;
     S.train.metaMode = "";
     $("buyMetaBar").classList.add("hidden");
+    $("trainNoteBox").classList.add("hidden");
     $("orderBar").classList.add("hidden");
     $("levelCancel").classList.add("hidden");
     $("takeMinus").disabled = false;
@@ -2727,6 +2729,9 @@
       $("trainBar").classList.add("hidden");
       $("trainHud").classList.add("hidden");
       $("chartActions").classList.remove("hidden");
+      $("trainNote").value = row.note || "";
+      $("trainNoteState").textContent = row.note ? "已保存" : "最多 2000 字";
+      $("trainNoteBox").classList.remove("hidden");
       requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
       updateRevealInfo();
     } catch (e) {
@@ -2734,8 +2739,34 @@
     }
   }
 
+  async function saveTrainNote() {
+    const row = S.train.round;
+    if (!row) return;
+    const note = $("trainNote").value.trim();
+    if (note.length > 2000) { toast("笔记最多 2000 字"); return; }
+    const btn = $("trainNoteSave");
+    btn.disabled = true;
+    try {
+      const resp = await api("/api/train/note", {
+        method: "POST",
+        body: JSON.stringify({ id: row.id, note }),
+      });
+      row.note = resp.note;
+      const item = (S.train.rounds || []).find((r) => r.id === row.id);
+      if (item) item.note = resp.note;
+      $("trainNoteState").textContent = "已保存";
+      renderTrainHistory();
+      toast(resp.note ? "笔记已保存" : "笔记已清空");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "保存失败");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function openChart(item) {
     S.train.round = null;
+    $("trainNoteBox").classList.add("hidden");
     S.current = item;
     $("chartName").textContent = item.name || item.code;
     $("chartCode").textContent = `${item.code} · ${item.date}`;
@@ -2781,6 +2812,8 @@
     $("chartSheet").classList.add("hidden");
     S.current = null;
     S.train.round = null;
+    $("trainNoteBox").classList.add("hidden");
+    $("trainNote").value = "";
     $("trainResult").classList.add("hidden");
     $("levelBar").classList.add("hidden");
     $("orderBar").classList.add("hidden");
@@ -3915,6 +3948,14 @@
     $("trainHistory").addEventListener("click", (e) => {
       const row = e.target.closest(".row[data-rid]");
       if (row) openTrainRound(row.dataset.rid);
+    });
+    $("trainNoteSave").addEventListener("click", saveTrainNote);
+    $("trainNote").addEventListener("input", () => {
+      const row = S.train.round;
+      if (!row) return;
+      const same = $("trainNote").value.trim() === (row.note || "");
+      $("trainNoteState").textContent = same
+        ? (row.note ? "已保存" : "最多 2000 字") : "未保存";
     });
 
     $("presetSel").addEventListener("change", onPresetSelected);

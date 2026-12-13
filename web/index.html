@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261213h">
+<link rel="stylesheet" href="/static/style.css?v=20261214a">
 </head>
 <body class="theme-dark density-normal">
 
@@ -462,6 +462,13 @@
     <button data-act="prevstock">上一条</button>
     <button data-act="nextstock">下一条</button>
   </div>
+  <div id="trainNoteBox" class="train-note hidden">
+    <textarea id="trainNote" maxlength="2000" placeholder="记录这笔交易的判断、执行与改进"></textarea>
+    <div class="train-note-foot">
+      <span id="trainNoteState" class="muted small">最多 2000 字</span>
+      <button id="trainNoteSave" class="primary" type="button">保存笔记</button>
+    </div>
+  </div>
   <div class="train-bar level-bar hidden" id="levelBar">
     <div class="level-rows">
       <div class="level-row">
@@ -635,6 +642,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261213h"></script>
-<script src="/static/app.js?v=20261213h"></script>
+<script src="/static/app.js?v=20261214a"></script>
 </body>
 </html>

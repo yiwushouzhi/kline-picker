@@ -24,9 +24,9 @@ from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
                                QDateEdit, QDialog, QDoubleSpinBox, QGridLayout,
                                QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QPushButton, QSpinBox,
-                               QSplitter, QTableWidget, QTableWidgetItem,
-                               QVBoxLayout, QWidget)
+                               QLineEdit, QMessageBox, QPlainTextEdit,
+                               QPushButton, QSpinBox, QSplitter, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
 import data
 from chart import KLineChart
@@ -418,6 +418,7 @@ def _rounds(session: dict) -> list:
             "take_profit": bt.get("take_profit"),
             "stop_loss": bt.get("stop_loss"),
             "meta": bt.get("meta") or {},
+            "note": bt.get("note") or "",
             "sell_date": r["sell_date"],
             "sell_price": r["sell_price"],
             "pnl": round(r["pnl"], 2),
@@ -448,6 +449,7 @@ def _rounds(session: dict) -> list:
             "take_profit": (buy_map.get(op["id"]) or {}).get("take_profit"),
             "stop_loss": (buy_map.get(op["id"]) or {}).get("stop_loss"),
             "meta": (buy_map.get(op["id"]) or {}).get("meta") or {},
+            "note": (buy_map.get(op["id"]) or {}).get("note") or "",
             "sell_date": "",
             "sell_price": None,
             "pnl": round(pnl, 2),
@@ -798,6 +800,7 @@ class TrainDialog(QDialog):
         self.order_price = 0.0
         self.replaying = False
         self.replay_idx = -1
+        self.replay_id = ""
         self._hist_page = 1
         self._curve_mode = "account"
         self._start_thread: SampleThread | None = None
@@ -936,6 +939,19 @@ class TrainDialog(QDialog):
 
         self.chart = KLineChart()
         lv.addWidget(self.chart, 1)
+
+        # 历史回放笔记：跟随当前建仓记录保存
+        self.note_bar = QGroupBox("复盘笔记")
+        nh = QHBoxLayout(self.note_bar)
+        self.ed_round_note = QPlainTextEdit()
+        self.ed_round_note.setPlaceholderText(
+            "记录这笔交易的判断、执行与改进，最多 2000 字")
+        self.ed_round_note.setMaximumHeight(110)
+        nh.addWidget(self.ed_round_note, 1)
+        self.btn_note_save = QPushButton("保存笔记")
+        nh.addWidget(self.btn_note_save, 0, Qt.AlignBottom)
+        self.note_bar.hide()
+        lv.addWidget(self.note_bar)
 
         # 止盈止损编辑条
         self.level_bar = QWidget()
@@ -1146,6 +1162,7 @@ class TrainDialog(QDialog):
         self.btn_round_prev.clicked.connect(lambda: self._nav_round(-1))
         self.btn_round_next.clicked.connect(lambda: self._nav_round(1))
         self.btn_back_session.clicked.connect(self._back_to_session)
+        self.btn_note_save.clicked.connect(self._save_round_note)
         self.cb_curve.currentIndexChanged.connect(self._on_curve_changed)
 
         self._update_actions()
@@ -1318,6 +1335,8 @@ class TrainDialog(QDialog):
             holding = r["status"] == "holding"
             name = (f"{r.get('name') or ''} {r.get('code') or ''}".strip()
                     or "未揭晓")
+            if r.get("note"):
+                name += " · 有笔记"
             buy = f"{r['buy_date']} @{r['buy_price']}"
             sell = "持仓中" if holding else f"{r['sell_date']} @{r['sell_price']}"
             cells = [r["id"], name, buy, sell, _fmt_money(r["pnl"]),
@@ -1503,6 +1522,9 @@ class TrainDialog(QDialog):
         self.chart_data = session.get("chart") or {}
         self.active = session.get("status") != "ended"
         self.replaying = False
+        self.replay_id = ""
+        self.note_bar.hide()
+        self.ed_round_note.clear()
         self.btn_back_session.hide()
         self._close_level_edit()
         self._close_meta()
@@ -2174,6 +2196,7 @@ class TrainDialog(QDialog):
             self._status(str(e))
             return
         self.replaying = True
+        self.replay_id = rid
         self.replay_idx = next((i for i, r in enumerate(self.rounds)
                                 if r["id"] == rid), -1)
         pub_chart = pub.get("chart") or {}
@@ -2190,6 +2213,8 @@ class TrainDialog(QDialog):
             self.chart.set_levels(None)
         self.chart.set_order(None)
         self.chart.fit_all()
+        self.ed_round_note.setPlainText(str(row.get("note") or ""))
+        self.note_bar.show()
         if self.session and self.session.get("status") != "ended":
             self.btn_back_session.show()
         self._update_actions()
@@ -2198,6 +2223,30 @@ class TrainDialog(QDialog):
         self._status(f"回放 {rid} · 买 {row.get('buy_date')} "
                      f"@{row.get('buy_price')} · {tail}")
         self._update_hud()
+
+    def _save_round_note(self):
+        rid = self.replay_id
+        if not self.replaying or not rid:
+            return
+        text = self.ed_round_note.toPlainText().strip()
+        if len(text) > 2000:
+            self._status("笔记最多 2000 字")
+            return
+        raw = _read_raw()
+        for s in raw.get("sessions") or []:
+            trade = next((t for t in s.get("trades") or []
+                          if t.get("id") == rid and t.get("action") == "buy"), None)
+            if trade is not None:
+                trade["note"] = text
+                _write_raw(raw)
+                for row in self.rounds:
+                    if row.get("id") == rid:
+                        row["note"] = text
+                self._render_history()
+                self._status(f"已保存 {rid} 的复盘笔记" if text
+                             else f"已清空 {rid} 的复盘笔记")
+                return
+        self._status("建仓记录不存在")
 
     def _nav_round(self, delta: int):
         if not self.rounds:
@@ -2210,6 +2259,8 @@ class TrainDialog(QDialog):
         if not self.session:
             return
         self.replaying = False
+        self.replay_id = ""
+        self.note_bar.hide()
         self.btn_back_session.hide()
         chart = self.session.get("chart") or {}
         self.chart_data = chart

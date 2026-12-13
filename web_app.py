@@ -748,6 +748,7 @@ def _train_rounds(session: dict) -> list:
             "take_profit": bt.get("take_profit"),
             "stop_loss": bt.get("stop_loss"),
             "meta": bt.get("meta") or {},
+            "note": bt.get("note") or "",
             "sell_date": r["sell_date"],
             "sell_price": r["sell_price"],
             "pnl": round(r["pnl"], 2),
@@ -778,6 +779,7 @@ def _train_rounds(session: dict) -> list:
             "take_profit": (buy_map.get(op["id"]) or {}).get("take_profit"),
             "stop_loss": (buy_map.get(op["id"]) or {}).get("stop_loss"),
             "meta": (buy_map.get(op["id"]) or {}).get("meta") or {},
+            "note": (buy_map.get(op["id"]) or {}).get("note") or "",
             "sell_date": "",
             "sell_price": None,
             "pnl": round(pnl, 2),
@@ -2396,6 +2398,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_reset(body)
         if path == "/api/train/config":
             return self._train_config_save(body)
+        if path == "/api/train/note":
+            return self._train_note_save(body)
         if path == "/api/train/delete":
             return self._train_delete(body)
         if path == "/api/favorites/add":
@@ -2884,6 +2888,32 @@ class Handler(BaseHTTPRequestHandler):
                 except KeyError:
                     return self._err(404, "建仓记录不存在")
         return self._err(404, "训练记录不存在")
+
+    def _train_note_save(self, body: dict):
+        """保存某一笔建仓的复盘笔记，空字符串表示清空。"""
+        rid = str(body.get("id") or "").strip()
+        note = body.get("note")
+        if not rid:
+            return self._err(400, "缺少建仓标识码")
+        if not isinstance(note, str):
+            return self._err(400, "笔记格式错误")
+        note = note.strip()
+        if len(note) > 2000:
+            return self._err(400, "笔记最多 2000 字")
+        sid = rid.split("-")[0]
+        with _train_lock:
+            raw = _read_train_raw()
+            session = next((s for s in raw.get("sessions") or []
+                            if s.get("id") == sid), None)
+            if session is None:
+                return self._err(404, "训练记录不存在")
+            trade = next((t for t in session.get("trades") or []
+                          if t.get("id") == rid and t.get("action") == "buy"), None)
+            if trade is None:
+                return self._err(404, "建仓记录不存在")
+            trade["note"] = note
+            _write_train_raw(raw)
+        return self._json({"ok": True, "id": rid, "note": note})
 
     def _train_detail(self, q: dict):
         sid = (q.get("id") or [""])[0].strip()
