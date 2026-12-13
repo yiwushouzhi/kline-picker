@@ -476,6 +476,18 @@ textarea {
   background: var(--panel-2); color: var(--text);
   border: 1px solid var(--line);
 }
+/* 历史候选：输入框右缘叠加一个原生下拉，iOS/安卓都能点开选择 */
+.meta-input { position: relative; display: flex; flex: 1; min-width: 0; }
+.meta-input input { width: 100%; padding-right: 34px; }
+.meta-caret {
+  position: absolute; right: 9px; top: 50%; transform: translateY(-50%);
+  color: var(--muted); font-size: 12px; pointer-events: none;
+}
+.meta-pick {
+  position: absolute; right: 0; top: 0; width: 40px; height: 100%;
+  opacity: 0; border: 0; background: transparent;
+  -webkit-appearance: none; appearance: none;
+}
 .meta-actions { display: flex; justify-content: flex-end; gap: 10px; }
 .meta-actions button { padding: 8px 16px; font-size: 13px; }
 .thu-meta { color: var(--muted); }

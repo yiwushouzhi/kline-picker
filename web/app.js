@@ -1561,9 +1561,10 @@
   const META_LIMIT = 8;
 
   function fillMetaOptions(opts) {
+    // iOS 不支持 datalist 的候选列表，改为输入框右缘的原生下拉
     const targets = {
-      type: "metaTypeList", trend: "metaTrendList", risk: "metaRiskList",
-      rr: "metaRRList", winrate: "metaWRList",
+      type: "metaTypePick", trend: "metaTrendPick", risk: "metaRiskPick",
+      rr: "metaRRPick", winrate: "metaWRPick",
     };
     Object.keys(targets).forEach((k) => {
       const box = $(targets[k]);
@@ -1576,7 +1577,29 @@
       const hist = (opts || {})[k] || [];
       // 有历史记录就只给历史里最常用的 8 条；一次都没有时才用常用值打底
       (hist.length ? hist : (META_FALLBACK[k] || [])).forEach(push);
-      box.innerHTML = list.map((v) => `<option value="${v}"></option>`).join("");
+      box.innerHTML = "";
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "选择历史…";
+      box.appendChild(ph);
+      list.forEach((v) => {
+        const op = document.createElement("option");
+        op.value = v;
+        op.textContent = v;
+        box.appendChild(op);
+      });
+      box.value = "";
+    });
+  }
+
+  // 选中历史候选后回填到输入框，仍可继续手打新内容
+  function bindMetaPickers() {
+    document.querySelectorAll("select.meta-pick").forEach((sel) => {
+      sel.addEventListener("change", () => {
+        const inp = $(sel.dataset.for);
+        if (sel.value && inp) inp.value = sel.value;
+        sel.value = "";
+      });
     });
   }
 
@@ -2198,7 +2221,7 @@
     if (!trend) { toast("请先选择或填写前期走势"); return null; }
     if (rrRaw === "" || !(rr > 0)) { toast("请填写盈亏比，例如 3"); return null; }
     if (wrRaw === "" || !(wr >= 0 && wr <= 100)) { toast("请填写胜率 0-100"); return null; }
-    if (!risk) { toast("请先填写风险内容"); return null; }
+    if (!risk) { toast("请先填写风险"); return null; }
     S.train.metaDraft = { type, trend, rr: String(rr), wr: String(wr), risk };
     return { type, trend, rr, winrate: wr, risk };
   }
@@ -4108,6 +4131,7 @@
 
   async function init() {
     bind();
+    bindMetaPickers();
     $("dslText").value = JSON.stringify(DEFAULT_DSL, null, 2);
     $("condName").value = DEFAULT_DSL.name;
     try {

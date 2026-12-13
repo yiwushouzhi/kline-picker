@@ -1682,7 +1682,7 @@ class TrainDialog(QDialog):
             self._status("请填写胜率 0-100")
             return None
         if not risk:
-            self._status("请先填写风险内容")
+            self._status("请先填写风险")
             return None
         self.meta_draft = {"type": type_v, "trend": trend_v,
                            "rr": f"{rr:g}", "wr": f"{wr:g}", "risk": risk}
