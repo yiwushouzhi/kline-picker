@@ -1692,10 +1692,49 @@ def _overlay_disk_path(secid: str) -> str:
                         "overlay_" + secid.replace(".", "_") + ".pkl")
 
 
-def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
-    """指数/板块日K：东财优先 → 新浪兜底（仅指数）→ 磁盘旧缓存。
+_TX_KLINE_URL = "https://web.ifzq.gtimg.cn/appstock/app/kline/kline"
 
-    东财经常对服务器 IP 限流断连，叠加不能因为没有备用源就静默失效。
+
+def _fetch_secid_kline_tencent(secid: str, beg_year: int, end_year: int):
+    """指数日K备用源：腾讯按年取，可覆盖 2004 年以来全部历史。"""
+    parts = secid.split(".")
+    if len(parts) != 2 or parts[0] not in ("0", "1"):
+        return None
+    symbol = ("sh" if parts[0] == "1" else "sz") + parts[1]
+    beg_year = max(2004, beg_year)
+    end_year = min(datetime.now().year, end_year)
+    if beg_year > end_year:
+        return None
+    rows = []
+    for year in range(beg_year, end_year + 1):
+        params = {"param": f"{symbol},day,{year}-01-01,{year}-12-31,640"}
+        try:
+            p = data._get_json(_TX_KLINE_URL, params, timeout=12)
+        except Exception:  # noqa: BLE001
+            continue
+        node = (p.get("data") or {}).get(symbol) or {}
+        arr = node.get("day") or node.get("qfqday") or []
+        for it in arr:
+            try:
+                rows.append({"date": str(it[0])[:10],
+                             "open": float(it[1]), "close": float(it[2]),
+                             "high": float(it[3]), "low": float(it[4]),
+                             "volume": float(it[5]) if len(it) > 5 else 0.0})
+            except (TypeError, ValueError, IndexError):
+                continue
+    if not rows:
+        return None
+    df = pd.DataFrame(rows)
+    df["amount"] = float("nan")
+    df.attrs["source"] = "tencent"
+    return (df.drop_duplicates(subset=["date"]).sort_values("date")
+            .reset_index(drop=True))
+
+
+def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
+    """指数日K：东财 → 腾讯（全历史）→ 新浪（近4年）→ 磁盘旧缓存。
+
+    东财经常对服务器 IP 限流断连，所以叠加必须有备用源和缓存。
     """
     path = _overlay_disk_path(secid)
     cached = None
@@ -1705,11 +1744,27 @@ def _fetch_secid_kline(code: str, secid: str, beg: str, end: str):
                 cached = pickle.load(f)
     except Exception:  # noqa: BLE001
         cached = None
+    try:
+        need_beg = int(str(beg)[:4])
+    except (TypeError, ValueError):
+        need_beg = 2004
+    try:
+        need_end = int(str(end)[:4])
+    except (TypeError, ValueError):
+        need_end = datetime.now().year
     if cached is not None and not cached.empty:
-        last_day = str(cached["date"].iloc[-1])[:10]
-        if last_day >= (datetime.now() - timedelta(days=4)).strftime("%Y-%m-%d"):
+        c0 = str(cached["date"].iloc[0])[:10]
+        c1 = str(cached["date"].iloc[-1])[:10]
+        fresh = c1 >= (datetime.now() - timedelta(days=4)).strftime("%Y-%m-%d")
+        if fresh and c0[:4] <= str(need_beg) and c1[:4] >= str(need_end):
             return cached
     df = _fetch_secid_kline_em(code, secid, beg, end)
+    if df is None or df.empty:
+        # 腾讯只补缓存没覆盖到的年份，避免每次全量重拉
+        from_year = need_beg
+        if cached is not None and not cached.empty:
+            from_year = max(need_beg, int(str(cached["date"].iloc[0])[:4]))
+        df = _fetch_secid_kline_tencent(secid, from_year, need_end)
     if df is None or df.empty:
         df = _fetch_secid_kline_sina(code, secid)
     if df is not None and not df.empty:
@@ -1746,11 +1801,17 @@ def _overlay_payload(spec: dict, dates: list[str]) -> dict | None:
     kind = str(spec.get("kind") or "index")
     if not secid or not code:
         return None
+    beg = str(dates[0]).replace("-", "") if dates else "19900101"
+    end = str(dates[-1]).replace("-", "") if dates else datetime.now().strftime("%Y%m%d")
     with _overlay_lock:
         df = _overlay_cache.get(secid)
+    if df is not None and not df.empty and dates:
+        c0 = str(df["date"].iloc[0])[:10]
+        c1 = str(df["date"].iloc[-1])[:10]
+        if c0 > str(dates[0])[:10] or c1 < str(dates[-1])[:10]:
+            df = None
     if df is None:
-        df = _fetch_secid_kline(code, secid, "19900101",
-                                datetime.now().strftime("%Y%m%d"))
+        df = _fetch_secid_kline(code, secid, beg, end)
         if df is None or df.empty:
             return None
         with _overlay_lock:
@@ -2150,6 +2211,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_list()
         if path == "/api/train/session":
             return self._train_detail(q)
+        if path == "/api/train/overlay":
+            return self._train_overlay(q)
         if path == "/api/train/round":
             return self._train_round_detail(q)
         if path == "/api/train/curve":
@@ -2790,6 +2853,33 @@ class Handler(BaseHTTPRequestHandler):
             if s.get("id") == sid:
                 return self._json(_train_session_public(s, include_chart=True))
         return self._err(404, "训练记录不存在")
+
+    def _train_overlay(self, q: dict):
+        """训练图上的指数叠加：按该局K线日期切一份指数数据。"""
+        sid = (q.get("id") or [""])[0].strip()
+        secid = (q.get("secid") or [""])[0].strip()
+        code = (q.get("code") or [""])[0].strip()
+        if not sid or not secid or not code:
+            return self._err(400, "缺少参数")
+        with _train_lock:
+            raw = _read_train_raw()
+        session = None
+        for s in raw.get("sessions") or []:
+            if s.get("id") == sid:
+                session = s
+                break
+        if session is None:
+            return self._err(404, "训练记录不存在")
+        dates = (session.get("chart") or {}).get("dates") or []
+        ov = _overlay_payload({
+            "secid": secid, "code": code,
+            "name": (q.get("name") or [code])[0].strip(),
+            "kind": (q.get("kind") or ["index"])[0].strip(),
+        }, dates)
+        if ov is None:
+            return self._json({"overlay": None,
+                               "overlay_error": (q.get("name") or [code])[0]})
+        return self._json({"overlay": ov})
 
     def _train_curve(self, q: dict):
         """资金成长曲线：默认全部训练按笔累计，也可看单局。"""

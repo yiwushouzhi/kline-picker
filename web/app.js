@@ -2075,10 +2075,11 @@
     S.chart.setMarkers([]);
     S.chart.setLevels(null);
     $("levelBar").classList.add("hidden");
-    renderLegend(chart.mas);
+    renderLegend(chart.mas, chart.overlay);
     document.getElementById("ratingBar")?.classList.add("hidden");
     document.getElementById("chartModes")?.classList.add("hidden");
     requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
+    if (S.overlay && S.overlay.secid) applyTrainOverlay();
     updateRevealInfo();
   }
 
@@ -2880,7 +2881,44 @@
       if (S.overlay) toast("叠加仅用于日K，已保存选择");
       return;
     }
+    if (S.train.active) {
+      applyTrainOverlay();
+      return;
+    }
     loadChart();
+  }
+
+  // 训练图上的指数叠加：只画已揭示部分，不会泄露未来K线
+  async function applyTrainOverlay() {
+    if (!S.train.active || !S.train.session || !S.chart) return;
+    const ov = S.overlay;
+    if (!ov) {
+      if (S.train.chart) delete S.train.chart.overlay;
+      if (S.chart.data) delete S.chart.data.overlay;
+      renderLegend((S.train.chart || {}).mas, null);
+      S.chart.draw();
+      return;
+    }
+    try {
+      const q = new URLSearchParams({
+        id: S.train.session.id, secid: ov.secid,
+        code: ov.code, name: ov.name, kind: ov.kind,
+      });
+      const r = await api("/api/train/overlay?" + q.toString());
+      if (r.overlay) {
+        S.train.chart.overlay = r.overlay;
+        if (S.chart.data) S.chart.data.overlay = r.overlay;
+        renderLegend(S.train.chart.mas, r.overlay);
+        toast("已叠加 " + (r.overlay.name || ov.name));
+      } else {
+        if (S.chart.data) delete S.chart.data.overlay;
+        renderLegend((S.train.chart || {}).mas, null);
+        toast(`叠加 ${r.overlay_error || ov.name} 数据获取失败`);
+      }
+      S.chart.draw();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "叠加失败");
+    }
   }
 
   function onChartMode(mode) {
