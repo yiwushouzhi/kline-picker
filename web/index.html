@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261213f">
+<link rel="stylesheet" href="/static/style.css?v=20261213h">
 </head>
 <body class="theme-dark density-normal">
 
@@ -502,44 +502,25 @@
       <div class="meta-row">
         <span class="meta-name">买点类型</span>
         <input id="metaType" list="metaTypeList" autocomplete="off" placeholder="选择或填写">
-        <datalist id="metaTypeList">
-          <option value="突破"></option>
-          <option value="回调"></option>
-          <option value="均线支撑"></option>
-          <option value="放量阳线"></option>
-          <option value="缩量回踩"></option>
-          <option value="箱体突破"></option>
-          <option value="缺口回补"></option>
-        </datalist>
+        <datalist id="metaTypeList"></datalist>
       </div>
       <div class="meta-row">
         <span class="meta-name">前期走势</span>
         <input id="metaTrend" list="metaTrendList" autocomplete="off" placeholder="选择或填写">
-        <datalist id="metaTrendList">
-          <option value="上升趋势"></option>
-          <option value="下降趋势"></option>
-          <option value="横盘整理"></option>
-          <option value="加速上涨"></option>
-          <option value="破位下跌"></option>
-          <option value="底部盘整"></option>
-        </datalist>
+        <datalist id="metaTrendList"></datalist>
       </div>
       <div class="meta-row">
-        <span class="meta-name">风险内容</span>
+        <span class="meta-name">风险</span>
         <input id="metaRisk" list="metaRiskList" autocomplete="off" placeholder="选择或填写">
-        <datalist id="metaRiskList">
-          <option value="大盘走弱，系统性风险"></option>
-          <option value="高位放量，追高风险"></option>
-          <option value="业绩或利空未消化"></option>
-          <option value="流动性差，滑点风险"></option>
-          <option value="破位下行，趋势风险"></option>
-        </datalist>
+        <datalist id="metaRiskList"></datalist>
       </div>
       <div class="meta-row">
         <span class="meta-name">盈亏比</span>
-        <input id="metaRR" type="number" inputmode="decimal" min="0.1" step="0.1" placeholder="如 3">
+        <input id="metaRR" list="metaRRList" inputmode="decimal" autocomplete="off" placeholder="如 3">
+        <datalist id="metaRRList"></datalist>
         <span class="meta-name">胜率</span>
-        <input id="metaWR" type="number" inputmode="decimal" min="0" max="100" step="1" placeholder="如 60">
+        <input id="metaWR" list="metaWRList" inputmode="decimal" autocomplete="off" placeholder="如 60">
+        <datalist id="metaWRList"></datalist>
         <span class="meta-unit">%</span>
       </div>
     </div>
@@ -638,7 +619,7 @@
 
 <div id="toast" class="toast hidden"></div>
 
-<script src="/static/chart.js?v=20261213f"></script>
-<script src="/static/app.js?v=20261213f"></script>
+<script src="/static/chart.js?v=20261213h"></script>
+<script src="/static/app.js?v=20261213h"></script>
 </body>
 </html>

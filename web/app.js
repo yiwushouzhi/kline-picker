@@ -1550,6 +1550,36 @@
     }
   }
 
+  // 建仓记录下拉：优先历史上填得最多的 8 条，不足时用常用值补齐
+  const META_FALLBACK = {
+    type: ["突破", "回调", "均线支撑", "放量阳线", "缩量回踩", "箱体突破", "缺口回补"],
+    trend: ["上升趋势", "下降趋势", "横盘整理", "加速上涨", "破位下跌", "底部盘整"],
+    risk: ["大盘走弱", "高位放量", "利空未消化", "流动性差", "破位下行"],
+    rr: ["2", "2.5", "3"],
+    winrate: ["50", "60", "70"],
+  };
+  const META_LIMIT = 8;
+
+  function fillMetaOptions(opts) {
+    const targets = {
+      type: "metaTypeList", trend: "metaTrendList", risk: "metaRiskList",
+      rr: "metaRRList", winrate: "metaWRList",
+    };
+    Object.keys(targets).forEach((k) => {
+      const box = $(targets[k]);
+      if (!box) return;
+      const list = [];
+      const push = (v) => {
+        const s = String(v == null ? "" : v).trim();
+        if (s && !list.includes(s) && list.length < META_LIMIT) list.push(s);
+      };
+      const hist = (opts || {})[k] || [];
+      // 有历史记录就只给历史里最常用的 8 条；一次都没有时才用常用值打底
+      (hist.length ? hist : (META_FALLBACK[k] || [])).forEach(push);
+      box.innerHTML = list.map((v) => `<option value="${v}"></option>`).join("");
+    });
+  }
+
   function trainCloseOf(chart, date) {
     const i = chart.dates.indexOf(date);
     if (i < 0) return null;
@@ -1713,6 +1743,7 @@
         S.train.configLoaded = true;
         if (resp.config) trainApplyConfig(resp.config);
       }
+      fillMetaOptions(resp.meta_options);
       renderTrainHistory();
       loadTrainCurve().catch(() => {});
       $("trainStatus").textContent = "";

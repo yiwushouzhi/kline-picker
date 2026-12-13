@@ -573,6 +573,37 @@ def _train_account_curve(raw: dict) -> dict:
             "trades": n_trades}
 
 
+def _train_meta_options(raw: dict, limit: int = 8) -> dict:
+    """建仓记录下拉候选：历史上填得最多的 8 条。"""
+    from collections import Counter
+    cnt = {"type": Counter(), "trend": Counter(),
+           "risk": Counter(), "rr": Counter(), "winrate": Counter()}
+    for s in raw.get("sessions") or []:
+        for t in s.get("trades") or []:
+            m = t.get("meta")
+            if not m:
+                continue
+            for k in ("type", "trend", "risk"):
+                v = m.get(k)
+                if isinstance(v, str) and v.strip():
+                    cnt[k][v.strip()] += 1
+            for k in ("rr", "winrate"):
+                v = m.get(k)
+                if v is None or v == "":
+                    continue
+                try:
+                    f = float(v)
+                except (TypeError, ValueError):
+                    continue
+                cnt[k][f"{f:g}"] += 1
+    out = {}
+    for k, c in cnt.items():
+        # 次数降序；同次数按字典序，保证结果稳定
+        top = sorted(c.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+        out[k] = [v for v, _ in top]
+    return out
+
+
 def _train_meta(raw):
     """建仓记录：买点类型、前期走势、盈亏比、胜率（都可选，但前端要求必填）。"""
     if not isinstance(raw, dict):
@@ -2794,6 +2825,7 @@ class Handler(BaseHTTPRequestHandler):
             "pre_bars_default": TRAIN_PRE_BARS_DEFAULT,
             "forward_default": TRAIN_FWD_BARS_DEFAULT,
             "config": _load_settings().get("train_config") or {},
+            "meta_options": _train_meta_options(raw),
         })
 
     def _train_config_save(self, body: dict):
