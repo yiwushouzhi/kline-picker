@@ -2428,7 +2428,7 @@
   function adjustOrder(dir) {
     if (!S.train.orderEditing) return;
     const last = trainLastClose() || 0;
-    const step = Math.max(0.01, +(last * 0.01).toFixed(2));
+    const step = Math.max(0.01, +(last * 0.002).toFixed(2));
     let p = +(S.train.orderPrice + dir * step).toFixed(2);
     if (S.train.orderType === "breakout") {
       p = last ? Math.max(+(last * 1.002).toFixed(2), p) : Math.max(0.01, p);
@@ -2512,14 +2512,14 @@
     $("stopVal").textContent = (+lv.stop).toFixed(2);
   }
 
-  // 用加减按钮调价：每点一次按买入价的 1% 步进，可长按连续调整
+  // 用加减按钮调价：每点一次按买入价的 0.2% 步进，可长按连续调整
   function adjustLevel(which, dir) {
     const lv = S.chart && S.chart.levels;
     if (!lv || !S.train.levelEditing) return;
     const trail = S.train.levelMode === "trail";
     if (trail && dir < 0) return;          // 只能上移
     const buy = +lv.buy || 0;
-    const step = Math.max(0.01, +(buy * 0.01).toFixed(2));
+    const step = Math.max(0.01, +(buy * 0.002).toFixed(2));
     const cur = which === "take" ? +lv.take : +lv.stop;
     let next = +(cur + dir * step).toFixed(2);
     if (which === "take") {

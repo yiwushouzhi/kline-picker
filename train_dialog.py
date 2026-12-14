@@ -1834,7 +1834,8 @@ class TrainDialog(QDialog):
         if trail and direction < 0:
             return
         buy = float(lv.get("buy") or 0)
-        step = max(0.01, round(buy * 0.01, 2))
+        # 每点一次按买入价的 0.2% 步进，避免一下跳动过大
+        step = max(0.01, round(buy * 0.002, 2))
         cur = float(lv.get(which) or 0)
         nxt = round(cur + direction * step, 2)
         if which == "take":
@@ -1948,7 +1949,7 @@ class TrainDialog(QDialog):
         if not self.order_editing:
             return
         last = self._last_close() or 0.0
-        step = max(0.01, round(last * 0.01, 2)) if last else 0.01
+        step = max(0.01, round(last * 0.002, 2)) if last else 0.01
         price = round(self.order_price + direction * step, 2)
         if self.order_type == "breakout":
             price = max(round(last * 1.002, 2), price) if last else max(0.01, price)
