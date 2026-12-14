@@ -22,10 +22,11 @@ import pandas as pd
 from PySide6.QtCore import QDate, QRectF, QSettings, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QColor, QPainter, QPen
 from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
-                               QDateEdit, QDialog, QDoubleSpinBox, QGridLayout,
-                               QGroupBox, QHBoxLayout, QHeaderView, QLabel,
-                               QLineEdit, QMessageBox, QPlainTextEdit,
-                               QPushButton, QSpinBox, QSplitter, QTableWidget,
+                               QDateEdit, QDialog, QDoubleSpinBox, QFrame,
+                               QGridLayout, QGroupBox, QHBoxLayout,
+                               QHeaderView, QLabel, QLineEdit, QMessageBox,
+                               QPlainTextEdit, QPushButton, QScrollArea,
+                               QSpinBox, QSplitter, QTableWidget,
                                QTableWidgetItem, QVBoxLayout, QWidget)
 
 import data
@@ -676,7 +677,7 @@ class EquityCurve(QWidget):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self.setMinimumHeight(130)
+        self.setMinimumHeight(90)
         self._values: list[float] = []
         self._base = 0.0
         self._bg = QColor("#151a22")
@@ -780,7 +781,7 @@ class TrainDialog(QDialog):
     def __init__(self, parent=None, settings: QSettings | None = None):
         super().__init__(parent)
         self.setWindowTitle("双盲K线训练")
-        self.resize(1320, 860)
+        self.setMinimumSize(860, 520)
         self.settings = settings or QSettings("StockPicker", "StockPicker")
         self.session: dict | None = None
         self.chart_data: dict | None = None
@@ -807,6 +808,7 @@ class TrainDialog(QDialog):
         self._overlay_thread: OverlayThread | None = None
         self._build_ui()
         self._style_chart()
+        self._restore_geometry()
         self._apply_saved_config()
         self._fill_meta_options()
         self.reload_history()
@@ -938,6 +940,8 @@ class TrainDialog(QDialog):
         lv.addWidget(self.lbl_hud)
 
         self.chart = KLineChart()
+        # 内嵌窗口按更小的最小尺寸，保证小屏幕上窗口能缩下来
+        self.chart.setMinimumSize(360, 220)
         lv.addWidget(self.chart, 1)
 
         # 历史回放笔记：跟随当前建仓记录保存
@@ -1050,9 +1054,9 @@ class TrainDialog(QDialog):
         split.addWidget(left)
 
         # 右侧
-        right = QWidget()
-        rv = QVBoxLayout(right)
-        rv.setContentsMargins(4, 0, 0, 0)
+        right_body = QWidget()
+        rv = QVBoxLayout(right_body)
+        rv.setContentsMargins(4, 0, 4, 0)
         rv.setSpacing(6)
 
         grp_stats = QGroupBox("本局统计")
@@ -1088,7 +1092,7 @@ class TrainDialog(QDialog):
         hh.setSectionResizeMode(1, QHeaderView.Stretch)
         for c in (2, 3, 4, 5):
             hh.setSectionResizeMode(c, QHeaderView.ResizeToContents)
-        self.tbl_hist.setMinimumHeight(240)
+        self.tbl_hist.setMinimumHeight(150)
         hv.addWidget(self.tbl_hist, 1)
         pager = QHBoxLayout()
         self.btn_page_prev = QPushButton("上一页")
@@ -1122,10 +1126,19 @@ class TrainDialog(QDialog):
         cv.addWidget(self.lbl_curve)
         rv.addWidget(grp_curve)
 
+        # 右栏内容较多，窗口变小时改为竖向滚动，避免底部被截断
+        right = QScrollArea()
+        right.setWidget(right_body)
+        right.setWidgetResizable(True)
+        right.setFrameShape(QFrame.NoFrame)
+        right.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        right.setMinimumWidth(340)
         split.addWidget(right)
-        split.setSizes([920, 380])
+        split.setSizes([860, 400])
         split.setCollapsible(0, False)
         split.setCollapsible(1, False)
+        split.setStretchFactor(0, 1)
+        split.setStretchFactor(1, 0)
         root.addWidget(split, 1)
 
         self.lbl_status = QLabel("")
@@ -2388,6 +2401,36 @@ class TrainDialog(QDialog):
         self.stat_vals["state"].setText("持仓中" if st["holding"] else "空仓")
         self.stat_vals["base"].setText(_fmt_capital(st["base"]))
 
+    # ---------------- 窗口尺寸 ----------------
+    def _restore_geometry(self):
+        """恢复上次尺寸；首次打开按屏幕可用区域取合适大小。"""
+        geo = self.settings.value("train_geom")
+        if geo is not None and self.restoreGeometry(geo):
+            return
+        scr = self.screen()
+        if scr is None:
+            self.resize(1320, 860)
+            return
+        avail = scr.availableGeometry()
+        self.resize(min(1320, max(900, avail.width() - 60)),
+                    min(860, max(520, avail.height() - 60)))
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        # 上次尺寸可能来自更大的显示器：超出屏幕时收进可用区域
+        scr = self.screen()
+        if scr is None:
+            return
+        avail = scr.availableGeometry()
+        g = self.frameGeometry()
+        if avail.contains(g):
+            return
+        w = min(g.width(), avail.width())
+        h = min(g.height(), avail.height())
+        x = min(max(g.x(), avail.x()), avail.x() + avail.width() - w)
+        y = min(max(g.y(), avail.y()), avail.y() + avail.height() - h)
+        self.setGeometry(x, y, w, h)
+
     def closeEvent(self, e):
         if self._start_thread is not None and self._start_thread.isRunning():
             self._status("正在抽取样本，请稍候")
@@ -2396,6 +2439,7 @@ class TrainDialog(QDialog):
         th = self._overlay_thread
         if th is not None and th.isRunning():
             th.setParent(None)   # 避免窗口销毁时连带销毁运行中的线程
+        self.settings.setValue("train_geom", self.saveGeometry())
         super().closeEvent(e)
 
 
