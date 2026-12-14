@@ -47,6 +47,7 @@ RATINGS_FILE = os.path.join(data.app_data_dir(), "ratings.json")
 GRADES_FILE = os.path.join(data.app_data_dir(), "grades.json")
 PLANS_FILE = os.path.join(data.app_data_dir(), "plans.json")
 TRAIN_FILE = os.path.join(data.app_data_dir(), "train_sessions.json")
+RULES_FILE = os.path.join(data.app_data_dir(), "rules.json")
 
 DEFAULT_FAV_FOLDER = "默认收藏夹"
 REVEAL_AFTER_BARS = 5        # 与电脑版 chart.REVEAL_AFTER_BARS 保持一致
@@ -376,6 +377,59 @@ def _write_grades(schemes: dict, folder_schemes: dict | None = None):
 
 def _default_plans() -> dict:
     return {"folder_plans": {}, "stock_plans": {}, "progress": {}}
+
+
+# ===================== 训练规则 =====================
+
+RULES_MAX = 20000
+DEFAULT_RULES = """一、资金与仓位
+1. 满仓进出，不设仓位，每笔买入单独记账。
+2. 买入或挂条件单前，必须填完五项建仓记录：买点类型、前期走势、风险、盈亏比、胜率。
+3. 买入当天不能卖出（T+1），条件单成交当天同样不能卖出。
+
+二、止盈止损
+4. 买入后必须先设好止盈止损，才能进入下一日。
+5. 已确认的止盈止损只能上移，不能下移。
+6. 盘中触及自动成交，跳空按开盘价成交；同一根K线同时触及，止损优先。
+
+三、条件单
+7. 条件单分突破、回调两类，触发后自动成交。
+8. 条件单成交后要立刻设置止盈止损。
+
+四、复盘
+9. 每一笔建仓都记为训练历史，可回放并写复盘笔记。
+10. 资金跨局结转，新一局本金为上一局结算后的总资金。"""
+
+_rules_lock = threading.Lock()
+
+
+def _read_rules() -> dict:
+    try:
+        with open(RULES_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        d = {}
+    if not isinstance(d, dict):
+        d = {}
+    content = d.get("content")
+    if not isinstance(content, str) or not content.strip():
+        content = DEFAULT_RULES
+    try:
+        updated = float(d.get("updated") or 0)
+    except (TypeError, ValueError):
+        updated = 0.0
+    return {"content": content, "updated": updated}
+
+
+def _save_rules(content: str) -> dict:
+    d = {"content": content, "updated": time.time()}
+    with _rules_lock:
+        try:
+            with open(RULES_FILE, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False, indent=2)
+        except Exception:  # noqa: BLE001
+            pass
+    return d
 
 
 # ===================== 双盲 K 线训练 =====================
@@ -2194,6 +2248,8 @@ class Handler(BaseHTTPRequestHandler):
         if self._need_auth():
             return
         q = parse_qs(url.query)
+        if path == "/api/rules":
+            return self._json(_read_rules())
         if path == "/api/screen":
             job = _get_job((q.get("job") or [""])[0])
             if job is None:
@@ -2359,6 +2415,8 @@ class Handler(BaseHTTPRequestHandler):
 
         if path == "/api/screen":
             return self._start_screen(body)
+        if path == "/api/rules":
+            return self._rules_save(body)
         if path == "/api/screen/stop":
             job = _get_job(str(body.get("job") or ""))
             if job is not None:
@@ -2519,6 +2577,17 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"job": job.id})
 
     # ---- 设置 / AI ----
+    def _rules_save(self, body: dict):
+        content = body.get("content")
+        if not isinstance(content, str):
+            return self._err(400, "规则格式错误")
+        content = content.strip()
+        if not content:
+            return self._err(400, "规则内容不能为空")
+        if len(content) > RULES_MAX:
+            return self._err(400, f"规则最多 {RULES_MAX} 字")
+        return self._json(_save_rules(content))
+
     def _settings_save(self, body: dict):
         d = _load_settings()
         ai_body = body.get("ai")

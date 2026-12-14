@@ -48,6 +48,7 @@
     boardsLoaded: false,
     lastFolder: "",
     modalResolve: null,
+    rules: { content: "", loaded: false, editing: false },
     toastTimer: null,
     stats: { job: null, polling: null, sources: [], samples: [] },
     dateSeq: 0,
@@ -126,6 +127,7 @@
   function showLogin(msg) {
     $("appView").classList.add("hidden");
     $("loginView").classList.remove("hidden");
+    $("rulesView").classList.add("hidden");
     $("chartSheet").classList.add("hidden");
     $("loginMsg").textContent = msg || "";
   }
@@ -148,7 +150,7 @@
       }, { allow401: true });
       $("pwdInput").value = "";
       await loadMeta();
-      showApp();
+      await openRules();
     } catch (e) {
       if (!(e instanceof AuthError)) $("loginMsg").textContent = e.message;
     } finally {
@@ -3836,6 +3838,80 @@
     }
   }
 
+  // ---------------- 训练规则 ----------------
+  function renderRules() {
+    const editing = S.rules.editing;
+    const loaded = S.rules.loaded;
+    $("rulesText").textContent = S.rules.content || "";
+    $("rulesText").classList.toggle("hidden", editing);
+    $("rulesEdit").classList.toggle("hidden", !editing);
+    $("btnRulesEdit").classList.toggle("hidden", editing || !loaded);
+    $("btnRulesRetry").classList.toggle("hidden", editing || loaded);
+    $("btnRulesCancel").classList.toggle("hidden", !editing);
+    $("btnRulesSave").classList.toggle("hidden", !editing);
+    $("btnRulesRead").classList.toggle("hidden", editing || !loaded);
+    $("rulesMsg").textContent = editing
+      ? "改完点保存，取消则放弃修改"
+      : (loaded ? "阅读完请点击已阅读进入" : "规则加载失败，请重新加载");
+  }
+
+  async function openRules() {
+    $("rulesView").classList.remove("hidden");
+    S.rules.editing = false;
+    try {
+      const r = await api("/api/rules");
+      S.rules.content = r.content || "";
+      S.rules.loaded = true;
+    } catch (e) {
+      if (e instanceof AuthError) return;
+      S.rules.loaded = false;
+      S.rules.content = "";
+    }
+    $("rulesEdit").value = S.rules.content;
+    renderRules();
+  }
+
+  async function saveRules() {
+    const content = $("rulesEdit").value.trim();
+    if (!content) { toast("规则内容不能为空"); return; }
+    if (content.length > 20000) { toast("规则最多 20000 字"); return; }
+    const btn = $("btnRulesSave");
+    btn.disabled = true;
+    try {
+      const r = await api("/api/rules", {
+        method: "POST",
+        body: JSON.stringify({ content }),
+      });
+      S.rules.content = r.content || "";
+      S.rules.loaded = true;
+      S.rules.editing = false;
+      renderRules();
+      toast("规则已保存");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "保存失败");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  function startEditRules() {
+    S.rules.editing = true;
+    $("rulesEdit").value = S.rules.content;
+    renderRules();
+    $("rulesEdit").focus();
+  }
+
+  function cancelEditRules() {
+    S.rules.editing = false;
+    renderRules();
+  }
+
+  function ackRules() {
+    if (!S.rules.loaded) return;
+    $("rulesView").classList.add("hidden");
+    if ($("appView").classList.contains("hidden")) showApp();
+  }
+
   // ---------------- 绑定 ----------------
   function bind() {
     // 先绑导航，保证后续任何绑定异常都不会让底部标签失效
@@ -3851,6 +3927,12 @@
       try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (e) { /* 忽略 */ }
       location.reload();
     });
+    $("btnRulesOpen").addEventListener("click", () => openRules());
+    $("btnRulesEdit").addEventListener("click", startEditRules);
+    $("btnRulesSave").addEventListener("click", saveRules);
+    $("btnRulesCancel").addEventListener("click", cancelEditRules);
+    $("btnRulesRead").addEventListener("click", ackRules);
+    $("btnRulesRetry").addEventListener("click", () => openRules());
 
     document.querySelectorAll("#dateMode button").forEach((b) => {
       b.addEventListener("click", () => setDateMode(b.dataset.mode));
@@ -4194,7 +4276,7 @@
     $("condName").value = DEFAULT_DSL.name;
     try {
       await loadMeta();
-      showApp();
+      await openRules();
     } catch (e) {
       if (!(e instanceof AuthError)) showLogin("无法连接服务端");
     }

@@ -103,6 +103,69 @@ button { cursor: pointer; }
 }
 .login-card input:focus { border-color: var(--accent); }
 
+/* ---------- 训练规则 ---------- */
+.rules-view {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  padding-bottom: var(--safe-b);
+}
+.rules-head {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: calc(env(safe-area-inset-top, 0px) + 10px) 16px 10px;
+  border-bottom: 1px solid var(--line);
+}
+.rules-body {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px 8px;
+}
+.rules-text {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  white-space: pre-wrap;
+  word-break: break-word;
+  line-height: 1.75;
+  font-size: 14.5px;
+  -webkit-overflow-scrolling: touch;
+}
+.rules-edit {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  resize: none;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 12px;
+  line-height: 1.7;
+  font-size: 14.5px;
+  outline: none;
+}
+.rules-edit:focus { border-color: var(--accent); }
+.rules-msg { flex: none; margin: 0; }
+.rules-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 10px;
+  padding: 10px 16px calc(env(safe-area-inset-bottom, 0px) + 14px);
+  border-top: 1px solid var(--line);
+}
+.rules-foot .primary { flex: 1; max-width: 220px; }
+.top-actions { display: flex; align-items: center; gap: 4px; }
+
 /* ---------- 布局 ---------- */
 .app {
   height: 100dvh;

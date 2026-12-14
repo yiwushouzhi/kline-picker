@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261214a">
+<link rel="stylesheet" href="/static/style.css?v=20261214b">
 </head>
 <body class="theme-dark density-normal">
 
@@ -30,11 +30,34 @@
   </div>
 </div>
 
+<!-- 训练规则：打开软件先阅读，点已阅读后才能进入 -->
+<div id="rulesView" class="rules-view hidden">
+  <header class="rules-head">
+    <span class="brand">训练规则</span>
+    <button id="btnRulesEdit" class="link">修改</button>
+  </header>
+  <div class="rules-body">
+    <div id="rulesText" class="rules-text"></div>
+    <textarea id="rulesEdit" class="rules-edit hidden" maxlength="20000"
+      placeholder="填写训练规则…"></textarea>
+    <p id="rulesMsg" class="rules-msg muted small">阅读完请点击已阅读进入</p>
+  </div>
+  <footer class="rules-foot">
+    <button id="btnRulesRetry" class="link hidden">重新加载</button>
+    <button id="btnRulesCancel" class="link hidden">取消</button>
+    <button id="btnRulesSave" class="primary hidden">保存</button>
+    <button id="btnRulesRead" class="primary">已阅读</button>
+  </footer>
+</div>
+
 <!-- 主体 -->
 <div id="appView" class="app hidden">
   <header class="topbar">
     <span class="brand">K线形态选股器</span>
-    <button id="btnLogout" class="link">退出</button>
+    <span class="top-actions">
+      <button id="btnRulesOpen" class="link">规则</button>
+      <button id="btnLogout" class="link">退出</button>
+    </span>
   </header>
 
   <main id="main">
@@ -642,6 +665,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261213h"></script>
-<script src="/static/app.js?v=20261214a"></script>
+<script src="/static/app.js?v=20261214b"></script>
 </body>
 </html>
