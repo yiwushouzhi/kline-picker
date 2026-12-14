@@ -781,6 +781,37 @@ def _train_auto_execute(session: dict, old_idx: int, new_idx: int):
     return None
 
 
+def _train_settle_at_last(session: dict):
+    """K线已到底：持仓按最后一根（结束日）收盘价结算卖出。"""
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    close = chart.get("close") or []
+    if not dates:
+        return None
+    if not _train_stats(session).get("open_position"):
+        return None
+    idx = len(dates) - 1
+    if int(chart.get("reveal_end") or 0) < idx:
+        return None
+    if idx >= len(close) or close[idx] is None:
+        return None
+    price = float(close[idx])
+    if price <= 0:
+        return None
+    trades = session.setdefault("trades", [])
+    n = len([t for t in trades if t.get("action") == "sell"]) + 1
+    trades.append({
+        "id": f"{session['id']}-SELL{n:02d}",
+        "action": "sell",
+        "date": dates[idx],
+        "price": round(price, 3),
+        "ts": time.time(),
+        "auto": "settle",
+    })
+    chart["reveal_end"] = idx
+    return {"date": dates[idx], "price": round(price, 3)}
+
+
 def _train_rounds(session: dict) -> list:
     """把一次训练拆成「每一笔建仓」的记录，供历史列表使用。"""
     st = _train_stats(session)
@@ -3337,6 +3368,7 @@ class Handler(BaseHTTPRequestHandler):
             if first_end:
                 # 按结束当日已揭示K线结算，并把总资金结转给下一局
                 ch = session.get("chart") or {}
+                _train_settle_at_last(session)   # K线到底时持仓按收盘价结算
                 session["settle_idx"] = int(ch.get("reveal_end") or 0)
                 raw["capital"] = _train_stats(session)["equity"]
             session["status"] = "ended"

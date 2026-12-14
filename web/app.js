@@ -2649,9 +2649,13 @@
       `<div class="ts-cell"><b>${s.closed || 0}</b><span>已平仓</span></div>` +
       `<div class="ts-cell"><b>${s.trades || 0}</b><span>操作次数</span></div>` +
       `<div class="ts-cell"><b>${s.holding ? "持仓中" : "空仓"}</b><span>结束状态</span></div>`;
-    $("trNote").textContent = sess && sess.name
-      ? `已揭晓：${sess.name} ${sess.code || ""}`
-      : "复盘可查看已揭晓的全部K线";
+    const settle = ((sess && sess.trades) || []).find(
+      (t) => t.action === "sell" && t.auto === "settle");
+    $("trNote").textContent = settle
+      ? `K线已到底，按 ${settle.date} 收盘价 ${(+settle.price).toFixed(2)} 结算`
+      : (sess && sess.name
+        ? `已揭晓：${sess.name} ${sess.code || ""}`
+        : "复盘可查看已揭晓的全部K线");
     $("trainResult").classList.remove("hidden");
   }
 

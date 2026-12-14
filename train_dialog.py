@@ -398,6 +398,37 @@ def _auto_execute(session: dict, old_idx: int, new_idx: int):
     return None
 
 
+def _settle_at_last_bar(session: dict):
+    """K线已到底：持仓按最后一根（结束日）收盘价结算卖出。"""
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    close = chart.get("close") or []
+    if not dates:
+        return None
+    if not _stats(session).get("open_position"):
+        return None
+    idx = len(dates) - 1
+    if int(chart.get("reveal_end") or 0) < idx:
+        return None
+    if idx >= len(close) or close[idx] is None:
+        return None
+    price = float(close[idx])
+    if price <= 0:
+        return None
+    trades = session.setdefault("trades", [])
+    n = len([t for t in trades if t.get("action") == "sell"]) + 1
+    trades.append({
+        "id": f"{session['id']}-SELL{n:02d}",
+        "action": "sell",
+        "date": dates[idx],
+        "price": round(price, 3),
+        "ts": time.time(),
+        "auto": "settle",
+    })
+    chart["reveal_end"] = idx
+    return {"date": dates[idx], "price": round(price, 3)}
+
+
 def _rounds(session: dict) -> list:
     """把一次训练拆成「每一笔建仓」的记录。"""
     st = _stats(session)
@@ -2104,7 +2135,10 @@ class TrainDialog(QDialog):
         raw, s = self._load_session()
         if s is None:
             return
+        settled = None
         if s.get("status") != "ended":
+            # K线已到底：持仓按结束日收盘价结算
+            settled = _settle_at_last_bar(s)
             s["settle_idx"] = int((s.get("chart") or {}).get("reveal_end") or 0)
             raw["capital"] = _stats(s)["equity"]
             s["status"] = "ended"
@@ -2125,6 +2159,9 @@ class TrainDialog(QDialog):
         self._update_actions()
         self._update_hud()
         self.reload_history()
+        if settled:
+            self._status(f"K线已到底，按 {settled['date']} 收盘价 "
+                         f"{settled['price']:.2f} 结算")
         self._show_result(s)
 
     def _show_result(self, session: dict):
@@ -2146,9 +2183,17 @@ class TrainDialog(QDialog):
             f"操作次数 {st['trades']}\n"
             f"结束状态 {'持仓中' if st['holding'] else '空仓'}")
         v.addWidget(info)
-        note = QLabel(
-            f"已揭晓：{session.get('name') or ''} {session.get('code') or ''}"
-            if session.get("name") else "复盘可查看已揭晓的全部K线")
+        settle = next((t for t in session.get("trades") or []
+                       if t.get("action") == "sell"
+                       and t.get("auto") == "settle"), None)
+        if settle:
+            note_text = (f"K线已到底，按 {settle['date']} 收盘价 "
+                         f"{float(settle['price']):.2f} 结算")
+        else:
+            note_text = (
+                f"已揭晓：{session.get('name') or ''} {session.get('code') or ''}"
+                if session.get("name") else "复盘可查看已揭晓的全部K线")
+        note = QLabel(note_text)
         note.setStyleSheet("color:#8b93a3;")
         v.addWidget(note)
         btns = QHBoxLayout()
