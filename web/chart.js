@@ -467,6 +467,13 @@
       if (this.levels) {
         if (this.levels.take != null) hi = Math.max(hi, this.levels.take);
         if (this.levels.stop != null) lo = Math.min(lo, this.levels.stop);
+        // 历史回放的买入/卖出价位线同样要保证可见
+        if (this.levels.buy != null) {
+          hi = Math.max(hi, this.levels.buy); lo = Math.min(lo, this.levels.buy);
+        }
+        if (this.levels.sell != null) {
+          hi = Math.max(hi, this.levels.sell); lo = Math.min(lo, this.levels.sell);
+        }
       }
       // 挂着的条件单触发价也要在可视范围内
       if (this.order && this.order.price != null) {
@@ -754,6 +761,11 @@
         };
         drawLevel(lv.take, this.opts.up, `止盈 ${fmtPrice(lv.take)}`);
         drawLevel(lv.stop, this.opts.down, `止损 ${fmtPrice(lv.stop)}`);
+        // 历史回放：虚线标出该笔买入 / 卖出价位
+        drawLevel(lv.sell, this.opts.light ? "#16707c" : "#4cc3ff",
+          `卖出 ${fmtPrice(lv.sell)}`);
+        drawLevel(lv.buy, this.opts.light ? "#b87700" : "#f0b429",
+          `买入 ${fmtPrice(lv.buy)}`);
       }
 
       if (this.selected >= i0 && this.selected <= i1) {

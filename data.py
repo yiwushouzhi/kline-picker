@@ -143,7 +143,23 @@ def fetch_names(codes: list) -> dict:
 
 
 def fetch_stock_list(top_n: int = 300) -> list[dict]:
-    """按总市值降序取前 top_n 只沪深 A 股，返回 [{code, name}]。"""
+    """按总市值降序取前 top_n 只沪深 A 股，返回 [{code, name}]。
+
+    训练每次开始都要股票池，接口翻页较慢，按“当天 + 条数”缓存，
+    避免每次点开始训练都等网络。
+    """
+    cache_file = os.path.join(CACHE_DIR, f"stock_list_{top_n}.json")
+    try:
+        if os.path.getmtime(cache_file):
+            stamp = datetime.fromtimestamp(os.path.getmtime(cache_file)).date()
+            if stamp == datetime.now().date():
+                with open(cache_file, encoding="utf-8") as f:
+                    cached = json.load(f)
+                if isinstance(cached, list) and len(cached) >= top_n:
+                    return cached[:top_n]
+    except (OSError, ValueError):
+        pass
+
     result = []
     page, page_size = 1, 100
     while len(result) < top_n:
@@ -156,7 +172,14 @@ def fetch_stock_list(top_n: int = 300) -> list[dict]:
             if code and code[0] in "036":
                 result.append({"code": code, "name": name})
         page += 1
-    return result[:top_n]
+    result = result[:top_n]
+    if result:
+        try:
+            with open(cache_file, "w", encoding="utf-8") as f:
+                json.dump(result, f, ensure_ascii=False)
+        except OSError:
+            pass
+    return result
 
 
 last_universe_stale = False      # True 表示上次取全A名单失败、用的是旧缓存
@@ -700,14 +723,22 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                 continue
             try:
                 df = fetcher(code, beg, end)
+                if df is None or df.empty:
+                    raise RuntimeError(f"{label}返回空")
+                # 新浪只能给最近约千根：请求更早的区间时它“成功”返回了近期数据，
+                # 但裁剪后为空，必须换下一个源（腾讯/BaoStock 有完整历史），
+                # 否则较早起始日期的训练会一直提示无数据。
+                if _slice_kline(df, beg, end).empty:
+                    raise RuntimeError(f"{label}未覆盖请求区间（返回空）")
                 _source_result(source_key, True)
                 break
             except Exception as e:  # noqa: BLE001
                 # “返回空”通常是该股在区间内没上市/停牌，不代表数据源故障，不参与熔断统计
-                if "返回空" not in str(e):
+                msg = str(e)
+                if "返回空" not in msg and "未覆盖请求区间" not in msg:
                     _source_result(source_key, False)
                     all_empty = False
-                errors.append(f"{label} {e}")
+                errors.append(f"{label} {msg}")
         else:
             if all_empty:
                 # 各源都表示该区间无数据：返回空表，属于“无数据”而不是取数失败

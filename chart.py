@@ -1461,7 +1461,9 @@ class KLineChart(QWidget):
         items = []
         lv = self._train_levels
         if lv:
-            for key, label, ck in (("take", "止盈", "take"), ("buy", "买入", "buy_line"),
+            for key, label, ck in (("take", "止盈", "take"),
+                                   ("sell", "卖出", "sell"),
+                                   ("buy", "买入", "buy_line"),
                                    ("stop", "止损", "stop")):
                 try:
                     price = float(lv.get(key))

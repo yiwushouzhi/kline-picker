@@ -434,7 +434,17 @@ def _save_rules(content: str) -> dict:
 
 # ===================== 双盲 K 线训练 =====================
 
+_train_cache: dict = {"key": None, "data": None}
+
+
 def _read_train_raw() -> dict:
+    try:
+        st = os.stat(TRAIN_FILE)
+        key = (st.st_mtime_ns, st.st_size)
+    except OSError:
+        return {"seq": 0, "sessions": []}
+    if _train_cache.get("data") is not None and _train_cache.get("key") == key:
+        return _train_cache["data"]
     try:
         with open(TRAIN_FILE, encoding="utf-8") as f:
             d = json.load(f)
@@ -446,15 +456,26 @@ def _read_train_raw() -> dict:
         d["sessions"] = []
     if not isinstance(d.get("seq"), int):
         d["seq"] = 0
+    _train_cache["key"] = key
+    _train_cache["data"] = d
     return d
 
 
 def _write_train_raw(d: dict):
+    """紧凑写入并原子替换：训练历史常有几 MB，缩进格式写一次要一两秒。"""
+    tmp = TRAIN_FILE + ".tmp"
     try:
-        with open(TRAIN_FILE, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, indent=2)
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
+        os.replace(tmp, TRAIN_FILE)
+        st = os.stat(TRAIN_FILE)
+        _train_cache["key"] = (st.st_mtime_ns, st.st_size)
+        _train_cache["data"] = d
     except Exception:  # noqa: BLE001
-        pass
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
 
 
 def _train_new_id(raw: dict) -> str:

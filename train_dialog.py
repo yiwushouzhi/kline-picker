@@ -62,6 +62,8 @@ DEFAULT_META = {
 }
 
 _lock = threading.RLock()
+# 训练历史文件可能到几 MB，反复 json.load 会明显拖慢界面，按 mtime+大小缓存
+_read_cache: dict = {"key": None, "data": None}
 
 
 # ===================== 数据存储与计算（与手机版同规则） =====================
@@ -69,26 +71,44 @@ _lock = threading.RLock()
 def _read_raw() -> dict:
     with _lock:
         try:
+            st = os.stat(TRAIN_FILE)
+            key = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return {"seq": 0, "sessions": []}
+        if _read_cache.get("data") is not None and _read_cache.get("key") == key:
+            return _read_cache["data"]
+        try:
             with open(TRAIN_FILE, encoding="utf-8") as f:
                 d = json.load(f)
         except Exception:  # noqa: BLE001
             return {"seq": 0, "sessions": []}
-    if not isinstance(d, dict):
-        return {"seq": 0, "sessions": []}
-    if not isinstance(d.get("sessions"), list):
-        d["sessions"] = []
-    if not isinstance(d.get("seq"), int):
-        d["seq"] = 0
-    return d
+        if not isinstance(d, dict):
+            return {"seq": 0, "sessions": []}
+        if not isinstance(d.get("sessions"), list):
+            d["sessions"] = []
+        if not isinstance(d.get("seq"), int):
+            d["seq"] = 0
+        _read_cache["key"] = key
+        _read_cache["data"] = d
+        return d
 
 
 def _write_raw(d: dict):
+    """紧凑写入并原子替换：比缩进格式快约三倍，且避免写一半损坏文件。"""
+    tmp = TRAIN_FILE + ".tmp"
     with _lock:
         try:
-            with open(TRAIN_FILE, "w", encoding="utf-8") as f:
-                json.dump(d, f, ensure_ascii=False, indent=2)
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
+            os.replace(tmp, TRAIN_FILE)
+            st = os.stat(TRAIN_FILE)
+            _read_cache["key"] = (st.st_mtime_ns, st.st_size)
+            _read_cache["data"] = d
         except Exception:  # noqa: BLE001
-            pass
+            try:
+                os.remove(tmp)
+            except OSError:
+                pass
 
 
 def _new_id(raw: dict) -> str:
@@ -2377,12 +2397,13 @@ class TrainDialog(QDialog):
         self._load_chart(int(pub_chart.get("reveal_end") or 0),
                          str(row.get("buy_date") or ""))
         self.chart.set_markers(pub_chart.get("markers") or [])
-        if row.get("take_profit") is not None:
-            self.chart.set_levels({"buy": row.get("buy_price"),
-                                   "take": row.get("take_profit"),
-                                   "stop": row.get("stop_loss")})
-        else:
-            self.chart.set_levels(None)
+        # 历史回放：用虚线标出该笔的买入 / 卖出价位
+        lv: dict = {}
+        if row.get("buy_price") is not None:
+            lv["buy"] = row.get("buy_price")
+        if row.get("sell_price") is not None:
+            lv["sell"] = row.get("sell_price")
+        self.chart.set_levels(lv or None)
         self.chart.set_order(None)
         self.chart.fit_all()
         self.ed_round_note.setPlainText(str(row.get("note") or ""))

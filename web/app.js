@@ -2820,7 +2820,11 @@
       if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
       S.chart.setOptions(chartOptions());
       S.chart.setData(chart);
-      S.chart.setLevels(null);
+      // 历史回放：用虚线标出该笔的买入 / 卖出价位
+      const lv = {};
+      if (row.buy_price != null) lv.buy = row.buy_price;
+      if (row.sell_price != null) lv.sell = row.sell_price;
+      S.chart.setLevels(Object.keys(lv).length ? lv : null);
       renderLegend(chart.mas);
       document.getElementById("ratingBar")?.classList.add("hidden");
       document.getElementById("chartModes")?.classList.remove("hidden");
