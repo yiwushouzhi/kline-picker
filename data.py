@@ -142,6 +142,23 @@ def fetch_names(codes: list) -> dict:
     return out
 
 
+def _codes_from_day_cache(limit: int) -> list[dict]:
+    """用本地已缓存的日K文件反推股票代码，作为取不到股票列表时的兜底。"""
+    out: list = []
+    try:
+        for fn in sorted(os.listdir(CACHE_DIR)):
+            if not fn.endswith("_day.pkl"):
+                continue
+            code = fn[: -len("_day.pkl")]
+            if len(code) == 6 and code.isdigit() and code[0] in "036":
+                out.append({"code": code, "name": code})
+                if len(out) >= limit:
+                    break
+    except OSError:
+        pass
+    return out
+
+
 def fetch_stock_list(top_n: int = 300) -> list[dict]:
     """按总市值降序取前 top_n 只沪深 A 股，返回 [{code, name}]。
 
@@ -149,29 +166,35 @@ def fetch_stock_list(top_n: int = 300) -> list[dict]:
     避免每次点开始训练都等网络。
     """
     cache_file = os.path.join(CACHE_DIR, f"stock_list_{top_n}.json")
+    fresh, stale = None, None
     try:
-        if os.path.getmtime(cache_file):
+        with open(cache_file, encoding="utf-8") as f:
+            cached = json.load(f)
+        if isinstance(cached, list) and cached:
+            stale = cached
             stamp = datetime.fromtimestamp(os.path.getmtime(cache_file)).date()
-            if stamp == datetime.now().date():
-                with open(cache_file, encoding="utf-8") as f:
-                    cached = json.load(f)
-                if isinstance(cached, list) and len(cached) >= top_n:
-                    return cached[:top_n]
+            if stamp == datetime.now().date() and len(cached) >= top_n:
+                fresh = cached[:top_n]
     except (OSError, ValueError):
         pass
+    if fresh:
+        return fresh
 
     result = []
-    page, page_size = 1, 100
-    while len(result) < top_n:
-        data = _fetch_clist_page(page, min(page_size, top_n - len(result)))
-        diff = (data.get("data") or {}).get("diff") or []
-        if not diff:
-            break
-        for item in diff:
-            code, name = str(item.get("f12", "")), str(item.get("f14", ""))
-            if code and code[0] in "036":
-                result.append({"code": code, "name": name})
-        page += 1
+    try:
+        page, page_size = 1, 100
+        while len(result) < top_n:
+            data = _fetch_clist_page(page, min(page_size, top_n - len(result)))
+            diff = (data.get("data") or {}).get("diff") or []
+            if not diff:
+                break
+            for item in diff:
+                code, name = str(item.get("f12", "")), str(item.get("f14", ""))
+                if code and code[0] in "036":
+                    result.append({"code": code, "name": name})
+            page += 1
+    except Exception:  # noqa: BLE001
+        result = []
     result = result[:top_n]
     if result:
         try:
@@ -179,7 +202,9 @@ def fetch_stock_list(top_n: int = 300) -> list[dict]:
                 json.dump(result, f, ensure_ascii=False)
         except OSError:
             pass
-    return result
+        return result
+    # 接口被限流时退回旧名单 / 本地已缓存的代码，避免「开始训练」直接报错
+    return (stale or _codes_from_day_cache(top_n))[:top_n]
 
 
 last_universe_stale = False      # True 表示上次取全A名单失败、用的是旧缓存

@@ -97,9 +97,21 @@
 
   async function api(path, opts, options) {
     const allow401 = options && options.allow401;
-    const res = await fetch(path, Object.assign({}, opts, {
-      headers: { "Content-Type": "application/json" },
-    }));
+    const timeoutMs = (options && options.timeoutMs) || 60000;
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetch(path, Object.assign({}, opts, {
+        headers: { "Content-Type": "application/json" },
+        signal: ctrl.signal,
+      }));
+    } catch (e) {
+      throw new Error(e && e.name === "AbortError"
+        ? "服务器响应超时，请重试" : "网络连接中断，请重试");
+    } finally {
+      clearTimeout(timer);
+    }
     if (res.status === 401 && !allow401) {
       const wasOpen = !$("appView").classList.contains("hidden");
       showLogin(wasOpen ? "登录已过期，请重新输入密码" : "");

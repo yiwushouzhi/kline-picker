@@ -38,6 +38,7 @@ TRAIN_PRE_BARS_DEFAULT = 60      # 默认起点前预显 K 线数
 TRAIN_FWD_BARS_DEFAULT = 120     # 默认起点后至少要有多少根可揭示
 TRAIN_MAX_SESSIONS = 1000        # 历史记录上限，超出删最旧
 TRAIN_PICK_TRIES = 40            # 随机选股 + 选起点的重试次数
+PICK_SECONDS = 25                # 抽取样本的总时长上限（秒），防止一直挂着
 TRAIN_HIST_PAGE = 10             # 训练历史每页条数
 
 # 可叠加的指数（代码, 名称, 东财 secid）
@@ -680,7 +681,11 @@ def _pick_sample(pool: dict, date_start: str, date_end: str, pre_bars: int,
         raise RuntimeError("股票池为空")
     rng = random.Random()
     tried = set()
+    # 逐只取数在数据源限流时会很慢，设总时长上限，避免一直卡在「正在抽取样本」
+    deadline = time.monotonic() + PICK_SECONDS
     for _ in range(TRAIN_PICK_TRIES):
+        if time.monotonic() > deadline:
+            break
         avail = [s for s in stocks if s["code"] not in tried]
         if not avail:
             break
@@ -717,6 +722,8 @@ def _pick_sample(pool: dict, date_start: str, date_end: str, pre_bars: int,
             if chart.get(k):
                 out[k] = chart[k][off:end_i]
         return {"stock": stock, "chart": out}
+    if time.monotonic() > deadline:
+        raise RuntimeError("取数超时（网络较慢或该日期段数据不足），请重试或调整日期范围")
     raise RuntimeError("未能选出满足条件的样本，请扩大日期范围或股票池")
 
 
