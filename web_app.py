@@ -384,7 +384,7 @@ def _default_plans() -> dict:
 RULES_MAX = 20000
 DEFAULT_RULES = """一、资金与仓位
 1. 满仓进出，不设仓位，每笔买入单独记账。
-2. 买入或挂条件单前，必须填完五项建仓记录：买点类型、前期走势、风险、盈亏比、胜率。
+2. 买入或挂条件单前，必须填完五项建仓记录：信号K、走势类型、风险、盈亏比、胜率。
 3. 买入当天不能卖出（T+1），条件单成交当天同样不能卖出。
 
 二、止盈止损
@@ -658,8 +658,50 @@ def _train_meta_options(raw: dict, limit: int = 8) -> dict:
     return out
 
 
+def _train_meta_user_opts(raw: dict) -> dict:
+    """用户在正式训练前设置的下拉候选：信号K、走势类型、风险。
+
+    未设置时返回空 dict，前端用默认候选打底。每项最长 24 字，每类最多 40 项。
+    """
+    mo = raw.get("meta_opts")
+    if not isinstance(mo, dict):
+        return {}
+    out: dict = {}
+    for k in ("type", "trend", "risk"):
+        vals = mo.get(k)
+        if not isinstance(vals, list):
+            continue
+        seen: list = []
+        for v in vals:
+            s = str(v).strip()[:24]
+            if s and s not in seen:
+                seen.append(s)
+        if seen:
+            out[k] = seen[:40]
+    return out
+
+
+def _train_save_meta_user_opts(opts: dict) -> dict:
+    """把用户设置的下拉候选写回 train_sessions.json 顶层 meta_opts。"""
+    raw = _read_train_raw()
+    clean: dict = {}
+    for k in ("type", "trend", "risk"):
+        vals = opts.get(k)
+        if not isinstance(vals, list):
+            continue
+        seen: list = []
+        for v in vals:
+            s = str(v).strip()[:24]
+            if s and s not in seen:
+                seen.append(s)
+        clean[k] = seen[:40]
+    raw["meta_opts"] = clean
+    _write_train_raw(raw)
+    return clean
+
+
 def _train_meta(raw):
-    """建仓记录：买点类型、前期走势、盈亏比、胜率（都可选，但前端要求必填）。"""
+    """建仓记录：信号K、走势类型、盈亏比、胜率（都可选，但前端要求必填）。"""
     if not isinstance(raw, dict):
         return None
     out = {}
@@ -2347,6 +2389,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_round_detail(q)
         if path == "/api/train/curve":
             return self._train_curve(q)
+        if path == "/api/train/meta_opts":
+            return self._train_meta_opts_get()
         if path == "/api/settings":
             return self._json({"ai": _ai_conf(),
                                "appearance": _appearance(),
@@ -2487,6 +2531,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_reset(body)
         if path == "/api/train/config":
             return self._train_config_save(body)
+        if path == "/api/train/meta_opts":
+            return self._train_meta_opts_save(body)
         if path == "/api/train/note":
             return self._train_note_save(body)
         if path == "/api/train/delete":
@@ -2934,6 +2980,7 @@ class Handler(BaseHTTPRequestHandler):
             "forward_default": TRAIN_FWD_BARS_DEFAULT,
             "config": _load_settings().get("train_config") or {},
             "meta_options": _train_meta_options(raw),
+            "meta_opts": _train_meta_user_opts(raw),
         })
 
     def _train_config_save(self, body: dict):
@@ -2973,6 +3020,13 @@ class Handler(BaseHTTPRequestHandler):
         settings["train_config"] = clean
         _save_settings(settings)
         return self._json({"ok": True, "config": clean})
+
+    def _train_meta_opts_get(self):
+        return self._json({"meta_opts": _train_meta_user_opts(_read_train_raw())})
+
+    def _train_meta_opts_save(self, body: dict):
+        opts = _train_save_meta_user_opts(body or {})
+        return self._json({"ok": True, "meta_opts": opts})
 
     def _train_round_detail(self, q: dict):
         rid = (q.get("id") or [""])[0].strip()

@@ -2,7 +2,7 @@
 
 与手机版训练保持同一套规则：
 - 满仓进出，无仓位设置，每笔买入有标识码（T000001-BUY01）
-- 买入 / 挂条件单前必须填写建仓记录五项（买点类型、前期走势、风险、盈亏比、胜率）
+- 买入 / 挂条件单前必须填写建仓记录五项（信号K、走势类型、风险、盈亏比、胜率）
 - 买入后必须先设止盈止损才能点「下一日」；已确认的价位只能上移
 - 触及止盈止损自动盘中成交；条件单触发后自动买入并要求设止盈止损
 - 资金跨局结转，训练历史按每一笔建仓记录，资金曲线按笔
@@ -282,8 +282,50 @@ def _meta_options(raw: dict, limit: int = 8) -> dict:
     return out
 
 
+def _meta_user_opts(raw: dict) -> dict:
+    """用户在正式训练前设置的下拉候选：信号K、走势类型、风险。
+
+    未设置时返回空 dict，调用方用 DEFAULT_META 打底。只返回非空去重后的
+    列表，每项最长 24 字，每类最多 40 项。
+    """
+    mo = raw.get("meta_opts")
+    if not isinstance(mo, dict):
+        return {}
+    out: dict = {}
+    for k in ("type", "trend", "risk"):
+        vals = mo.get(k)
+        if not isinstance(vals, list):
+            continue
+        seen: list = []
+        for v in vals:
+            s = str(v).strip()[:24]
+            if s and s not in seen:
+                seen.append(s)
+        if seen:
+            out[k] = seen[:40]
+    return out
+
+
+def _save_meta_user_opts(opts: dict):
+    """把用户设置的下拉候选写回 train_sessions.json 的顶层 meta_opts。"""
+    raw = _read_raw()
+    clean: dict = {}
+    for k in ("type", "trend", "risk"):
+        vals = opts.get(k)
+        if not isinstance(vals, list):
+            continue
+        seen: list = []
+        for v in vals:
+            s = str(v).strip()[:24]
+            if s and s not in seen:
+                seen.append(s)
+        clean[k] = seen[:40]
+    raw["meta_opts"] = clean
+    _write_raw(raw)
+
+
 def _meta_clean(raw):
-    """建仓记录：买点类型、前期走势、风险、盈亏比、胜率。"""
+    """建仓记录：信号K、走势类型、风险、盈亏比、胜率。"""
     if not isinstance(raw, dict):
         return None
     out = {}
@@ -806,6 +848,49 @@ def _fmt_capital(v) -> str:
     return f"{round(x, 2):g}"
 
 
+class MetaOptsDialog(QDialog):
+    """设置信号K / 走势类型 / 风险的下拉候选，每行一个。"""
+    FIELDS = (("type", "信号K"), ("trend", "走势类型"), ("risk", "风险"))
+
+    def __init__(self, parent, user: dict):
+        super().__init__(parent)
+        self.setWindowTitle("建仓候选设置")
+        self.resize(420, 480)
+        v = QVBoxLayout(self)
+        hint = QLabel("每行一个候选项，空行忽略；未填写的类别自动用默认候选。")
+        hint.setStyleSheet("color:#8b93a3;")
+        hint.setWordWrap(True)
+        v.addWidget(hint)
+        self.editors = {}
+        for key, cap in self.FIELDS:
+            v.addWidget(QLabel(cap))
+            ed = QPlainTextEdit()
+            ed.setPlaceholderText("每行一个，例如 突破")
+            ed.setPlainText("\n".join(user.get(key) or []))
+            v.addWidget(ed, 1)
+            self.editors[key] = ed
+        btns = QHBoxLayout()
+        btns.addStretch(1)
+        ok = QPushButton("保存")
+        cancel = QPushButton("取消")
+        btns.addWidget(ok)
+        btns.addWidget(cancel)
+        v.addLayout(btns)
+        ok.clicked.connect(self.accept)
+        cancel.clicked.connect(self.reject)
+
+    def get_values(self) -> dict:
+        out: dict = {}
+        for key, ed in self.editors.items():
+            vals: list = []
+            for line in ed.toPlainText().splitlines():
+                s = line.strip()
+                if s and s not in vals:
+                    vals.append(s)
+            out[key] = vals[:40]
+        return out
+
+
 # ===================== 训练窗口 =====================
 
 class TrainDialog(QDialog):
@@ -833,6 +918,7 @@ class TrainDialog(QDialog):
         self.replaying = False
         self.replay_idx = -1
         self.replay_id = ""
+        self.replay_meta: dict = {}
         self._hist_page = 1
         self._curve_mode = "account"
         self._start_thread: SampleThread | None = None
@@ -866,6 +952,8 @@ class TrainDialog(QDialog):
         top.addWidget(self.lbl_capital)
         self.btn_reset = QPushButton("重置资金")
         top.addWidget(self.btn_reset)
+        self.btn_meta_opts = QPushButton("候选设置")
+        top.addWidget(self.btn_meta_opts)
         self.btn_start = QPushButton("开始训练")
         top.addWidget(self.btn_start)
         self.btn_end = QPushButton("结束并揭晓")
@@ -1025,13 +1113,11 @@ class TrainDialog(QDialog):
         # 建仓记录表单
         self.meta_bar = QGroupBox("建仓记录（全部必填）")
         mg = QGridLayout(self.meta_bar)
-        mg.addWidget(QLabel("买点类型"), 0, 0)
+        mg.addWidget(QLabel("信号K"), 0, 0)
         self.cb_m_type = QComboBox()
-        self.cb_m_type.setEditable(True)
         mg.addWidget(self.cb_m_type, 0, 1)
-        mg.addWidget(QLabel("前期走势"), 0, 2)
+        mg.addWidget(QLabel("走势类型"), 0, 2)
         self.cb_m_trend = QComboBox()
-        self.cb_m_trend.setEditable(True)
         mg.addWidget(self.cb_m_trend, 0, 3)
         mg.addWidget(QLabel("盈亏比"), 0, 4)
         self.cb_m_rr = QComboBox()
@@ -1043,7 +1129,6 @@ class TrainDialog(QDialog):
         mg.addWidget(self.cb_m_wr, 0, 7)
         mg.addWidget(QLabel("风险"), 1, 0)
         self.cb_m_risk = QComboBox()
-        self.cb_m_risk.setEditable(True)
         mg.addWidget(self.cb_m_risk, 1, 1, 1, 5)
         self.btn_meta_ok = QPushButton("确认买入")
         self.btn_meta_cancel = QPushButton("取消")
@@ -1180,6 +1265,7 @@ class TrainDialog(QDialog):
         self.btn_start.clicked.connect(self.on_start)
         self.btn_end.clicked.connect(self._end_session)
         self.btn_reset.clicked.connect(self._reset_capital)
+        self.btn_meta_opts.clicked.connect(self._open_meta_opts)
         self.btn_buy.clicked.connect(lambda: self._open_meta("buy"))
         self.btn_sell.clicked.connect(self._on_sell)
         self.btn_order.clicked.connect(self._open_order_edit)
@@ -1322,13 +1408,28 @@ class TrainDialog(QDialog):
 
     # ---------------- 建仓记录候选 ----------------
     def _fill_meta_options(self, raw: dict | None = None):
-        opts = _meta_options(raw if raw is not None else _read_raw())
-        pairs = ((self.cb_m_type, "type"), (self.cb_m_trend, "trend"),
-                 (self.cb_m_risk, "risk"), (self.cb_m_rr, "rr"),
-                 (self.cb_m_wr, "winrate"))
-        for cb, key in pairs:
+        raw = raw if raw is not None else _read_raw()
+        user = _meta_user_opts(raw)
+        hist = _meta_options(raw)
+        # 信号K / 走势类型 / 风险：只能从用户设置的候选里选，不可手填
+        sel_pairs = ((self.cb_m_type, "type"), (self.cb_m_trend, "trend"),
+                     (self.cb_m_risk, "risk"))
+        for cb, key in sel_pairs:
             cur = cb.currentText().strip()
-            items = opts.get(key) or DEFAULT_META[key]
+            items = user.get(key) or DEFAULT_META[key]
+            cb.blockSignals(True)
+            cb.clear()
+            cb.addItem("请选择", "")
+            for v in items:
+                cb.addItem(v, v)  # data=文本，占位项 data=""，便于校验
+            idx = cb.findText(cur) if cur else -1
+            cb.setCurrentIndex(idx if idx >= 0 else 0)
+            cb.blockSignals(False)
+        # 盈亏比 / 胜率：仍可手填，候选来自历史最常用
+        free_pairs = ((self.cb_m_rr, "rr"), (self.cb_m_wr, "winrate"))
+        for cb, key in free_pairs:
+            cur = cb.currentText().strip()
+            items = hist.get(key) or DEFAULT_META[key]
             cb.blockSignals(True)
             cb.clear()
             cb.addItems(items[:8])
@@ -1336,6 +1437,17 @@ class TrainDialog(QDialog):
             if cur:
                 cb.setEditText(cur)
             cb.blockSignals(False)
+
+    def _open_meta_opts(self):
+        raw = _read_raw()
+        user = _meta_user_opts(raw)
+        dlg = MetaOptsDialog(self, user)
+        if dlg.exec() != QDialog.Accepted:
+            return
+        vals = dlg.get_values()
+        _save_meta_user_opts(vals)
+        self._fill_meta_options()
+        self._status("已更新信号K / 走势类型 / 风险候选")
 
     # ---------------- 历史 / 统计 ----------------
     def reload_history(self):
@@ -1715,11 +1827,11 @@ class TrainDialog(QDialog):
         self.meta_mode = mode
         self.meta_editing = True
         d = self.meta_draft or {}
-        self.cb_m_type.setEditText(d.get("type") or "")
-        self.cb_m_trend.setEditText(d.get("trend") or "")
+        self.cb_m_type.setCurrentText(d.get("type") or "")
+        self.cb_m_trend.setCurrentText(d.get("trend") or "")
         self.cb_m_rr.setEditText(d.get("rr") or "")
         self.cb_m_wr.setEditText(d.get("wr") or "")
-        self.cb_m_risk.setEditText(d.get("risk") or "")
+        self.cb_m_risk.setCurrentText(d.get("risk") or "")
         self.btn_meta_ok.setText("挂单" if mode == "order" else "确认买入")
         self.meta_bar.show()
         self.cb_m_type.setFocus()
@@ -1732,16 +1844,16 @@ class TrainDialog(QDialog):
         self._update_actions()
 
     def _read_meta(self):
-        type_v = self.cb_m_type.currentText().strip()
-        trend_v = self.cb_m_trend.currentText().strip()
+        type_v = str(self.cb_m_type.currentData() or "").strip()
+        trend_v = str(self.cb_m_trend.currentData() or "").strip()
         rr_raw = self.cb_m_rr.currentText().strip()
         wr_raw = self.cb_m_wr.currentText().strip()
-        risk = self.cb_m_risk.currentText().strip()
+        risk = str(self.cb_m_risk.currentData() or "").strip()
         if not type_v:
-            self._status("请先选择或填写买点类型")
+            self._status("请先选择信号K")
             return None
         if not trend_v:
-            self._status("请先选择或填写前期走势")
+            self._status("请先选择走势类型")
             return None
         try:
             rr = float(rr_raw)
@@ -1758,7 +1870,7 @@ class TrainDialog(QDialog):
             self._status("请填写胜率 0-100")
             return None
         if not risk:
-            self._status("请先填写风险")
+            self._status("请先选择风险")
             return None
         self.meta_draft = {"type": type_v, "trend": trend_v,
                            "rr": f"{rr:g}", "wr": f"{wr:g}", "risk": risk}
@@ -2072,7 +2184,7 @@ class TrainDialog(QDialog):
             self._status("请先确认或取消止盈止损调整")
             return
         if self.meta_editing:
-            self._status("请先填写买点类型等信息")
+            self._status("请先选择信号K等信息")
             return
         if self.replaying:
             return
@@ -2261,6 +2373,7 @@ class TrainDialog(QDialog):
         pub_chart = pub.get("chart") or {}
         self.chart_data = pub_chart
         row = pub.get("round") or {}
+        self.replay_meta = row.get("meta") or {}
         self._load_chart(int(pub_chart.get("reveal_end") or 0),
                          str(row.get("buy_date") or ""))
         self.chart.set_markers(pub_chart.get("markers") or [])
@@ -2395,6 +2508,12 @@ class TrainDialog(QDialog):
         self.btn_end.setEnabled(bool(self.session) and not self.replaying)
 
     def _update_hud(self):
+        # 历史回放：优先显示该笔五项摘要（回放时可能没有进行中的 session）
+        if self.replaying:
+            line = _meta_line(self.replay_meta)
+            self.lbl_hud.setText(line if line else "回放中")
+            self._update_stats_labels(_stats(self.session) if self.session else None)
+            return
         if not self.session:
             self.lbl_hud.setText("配置好参数后点「开始训练」；买入前需填写建仓记录，"
                                  "买入后先设止盈止损")
@@ -2503,4 +2622,22 @@ def _meta_text(m: dict | None) -> str:
         parts.append(f"胜率 {m['winrate']}%")
     if m.get("risk"):
         parts.append(f"风险 {m['risk']}")
+    return " · ".join(parts)
+
+
+def _meta_line(m: dict | None) -> str:
+    """历史回放时在 K 线视图上简洁展示：信号K、走势类型、风险、盈亏比、胜率。"""
+    if not m:
+        return ""
+    parts = []
+    if m.get("type"):
+        parts.append(f"信号K {m['type']}")
+    if m.get("trend"):
+        parts.append(f"走势 {m['trend']}")
+    if m.get("risk"):
+        parts.append(f"风险 {m['risk']}")
+    if m.get("rr") is not None and m.get("rr") != "":
+        parts.append(f"盈亏比 {m['rr']}")
+    if m.get("winrate") is not None and m.get("winrate") != "":
+        parts.append(f"胜率 {m['winrate']}%")
     return " · ".join(parts)

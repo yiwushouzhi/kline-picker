@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261214b">
+<link rel="stylesheet" href="/static/style.css?v=20261215a">
 </head>
 <body class="theme-dark density-normal">
 
@@ -192,6 +192,7 @@
       <div class="card">
         <div class="card-head"><span>训练配置</span>
           <span>
+            <button id="btnMetaOpts" class="link">候选</button>
             <button id="btnTrainCfgSave" class="link">保存</button>
             <button id="btnTrainCfgFold" class="link">收起</button>
           </span>
@@ -530,27 +531,24 @@
   <div class="train-bar meta-bar hidden" id="buyMetaBar">
     <div class="meta-rows">
       <div class="meta-row">
-        <span class="meta-name">买点类型</span>
+        <span class="meta-name">信号K</span>
         <div class="meta-input">
-          <input id="metaType" autocomplete="off" placeholder="选择或填写">
+          <select id="metaType" class="meta-select" aria-label="信号K"></select>
           <span class="meta-caret">▾</span>
-          <select id="metaTypePick" class="meta-pick" data-for="metaType" aria-label="买点类型历史候选"></select>
         </div>
       </div>
       <div class="meta-row">
-        <span class="meta-name">前期走势</span>
+        <span class="meta-name">走势类型</span>
         <div class="meta-input">
-          <input id="metaTrend" autocomplete="off" placeholder="选择或填写">
+          <select id="metaTrend" class="meta-select" aria-label="走势类型"></select>
           <span class="meta-caret">▾</span>
-          <select id="metaTrendPick" class="meta-pick" data-for="metaTrend" aria-label="前期走势历史候选"></select>
         </div>
       </div>
       <div class="meta-row">
         <span class="meta-name">风险</span>
         <div class="meta-input">
-          <input id="metaRisk" autocomplete="off" placeholder="选择或填写">
+          <select id="metaRisk" class="meta-select" aria-label="风险"></select>
           <span class="meta-caret">▾</span>
-          <select id="metaRiskPick" class="meta-pick" data-for="metaRisk" aria-label="风险历史候选"></select>
         </div>
       </div>
       <div class="meta-row">
@@ -586,6 +584,7 @@
     </div>
   </div>
   <div id="trainHud" class="train-hud hidden"></div>
+  <div id="trainRoundMeta" class="train-round-meta hidden"></div>
   <div id="revealInfo" class="status muted"></div>
   <div id="chartConfirm" class="chart-confirm hidden">
     <div class="chart-confirm-card">
@@ -649,6 +648,23 @@
   </div>
 </div>
 
+<div id="metaOptsModal" class="modal hidden">
+  <div class="modal-card">
+    <h3>建仓候选设置</h3>
+    <p class="muted small">每行一个候选项，空行忽略；未填写的类别用默认候选。</p>
+    <label class="meta-opt-label">信号K</label>
+    <textarea id="metaOptType" rows="4" placeholder="每行一个，例如 突破"></textarea>
+    <label class="meta-opt-label">走势类型</label>
+    <textarea id="metaOptTrend" rows="4" placeholder="每行一个，例如 上升趋势"></textarea>
+    <label class="meta-opt-label">风险</label>
+    <textarea id="metaOptRisk" rows="4" placeholder="每行一个，例如 跌破前低"></textarea>
+    <div class="modal-actions">
+      <button id="metaOptsCancel" class="link">取消</button>
+      <button id="metaOptsSave" class="primary">保存</button>
+    </div>
+  </div>
+</div>
+
 <div id="trainResult" class="chart-confirm hidden">
   <div class="chart-confirm-card tr-card">
     <p class="tr-title" id="trTitle">本局结束</p>
@@ -665,6 +681,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261213h"></script>
-<script src="/static/app.js?v=20261214d"></script>
+<script src="/static/app.js?v=20261215a"></script>
 </body>
 </html>

@@ -1552,7 +1552,7 @@
     }
   }
 
-  // 建仓记录下拉：优先历史上填得最多的 8 条，不足时用常用值补齐
+  // 建仓记录候选：用户未设置时的默认打底值
   const META_FALLBACK = {
     type: ["突破", "回调", "均线支撑", "放量阳线", "缩量回踩", "箱体突破", "缺口回补"],
     trend: ["上升趋势", "下降趋势", "横盘整理", "加速上涨", "破位下跌", "底部盘整"],
@@ -1562,23 +1562,44 @@
   };
   const META_LIMIT = 8;
 
-  function fillMetaOptions(opts) {
-    // iOS 不支持 datalist 的候选列表，改为输入框右缘的原生下拉
-    const targets = {
-      type: "metaTypePick", trend: "metaTrendPick", risk: "metaRiskPick",
-      rr: "metaRRPick", winrate: "metaWRPick",
-    };
-    Object.keys(targets).forEach((k) => {
-      const box = $(targets[k]);
+  function fillMetaOptions(historyOpts, userOpts) {
+    const hist = historyOpts || {};
+    const user = userOpts || {};
+    // 信号K / 走势类型 / 风险：只能从用户设置的候选里选，不可手填
+    const selTargets = { type: "metaType", trend: "metaTrend", risk: "metaRisk" };
+    Object.keys(selTargets).forEach((k) => {
+      const sel = $(selTargets[k]);
+      if (!sel) return;
+      const cur = sel.value;
+      const items = (user[k] && user[k].length) ? user[k] : (META_FALLBACK[k] || []);
+      sel.innerHTML = "";
+      const ph = document.createElement("option");
+      ph.value = "";
+      ph.textContent = "请选择";
+      sel.appendChild(ph);
+      items.forEach((v) => {
+        const s = String(v == null ? "" : v).trim();
+        if (!s) return;
+        const op = document.createElement("option");
+        op.value = s;
+        op.textContent = s;
+        sel.appendChild(op);
+      });
+      sel.value = cur;  // 回填草稿；不存在则回到“请选择”
+    });
+    // 盈亏比 / 胜率：仍可手填，候选来自历史最常用（iOS 用右缘原生下拉）
+    const pickTargets = { rr: "metaRRPick", winrate: "metaWRPick" };
+    Object.keys(pickTargets).forEach((k) => {
+      const box = $(pickTargets[k]);
       if (!box) return;
       const list = [];
       const push = (v) => {
         const s = String(v == null ? "" : v).trim();
         if (s && !list.includes(s) && list.length < META_LIMIT) list.push(s);
       };
-      const hist = (opts || {})[k] || [];
+      const h = hist[k] || [];
       // 有历史记录就只给历史里最常用的 8 条；一次都没有时才用常用值打底
-      (hist.length ? hist : (META_FALLBACK[k] || [])).forEach(push);
+      (h.length ? h : (META_FALLBACK[k] || [])).forEach(push);
       box.innerHTML = "";
       const ph = document.createElement("option");
       ph.value = "";
@@ -1603,6 +1624,48 @@
         sel.value = "";
       });
     });
+  }
+
+  // 建仓候选设置：信号K / 走势类型 / 风险，每行一个
+  async function openMetaOpts() {
+    try {
+      const resp = await api("/api/train/meta_opts");
+      const mo = resp.meta_opts || {};
+      $("metaOptType").value = (mo.type || []).join("\n");
+      $("metaOptTrend").value = (mo.trend || []).join("\n");
+      $("metaOptRisk").value = (mo.risk || []).join("\n");
+      $("metaOptsModal").classList.remove("hidden");
+    } catch (e) {
+      toast("加载候选失败");
+    }
+  }
+
+  function parseMetaOptText(id) {
+    const list = [];
+    ($(id).value || "").split("\n").forEach((line) => {
+      const s = line.trim();
+      if (s && !list.includes(s)) list.push(s.slice(0, 24));
+    });
+    return list.slice(0, 40);
+  }
+
+  async function saveMetaOpts() {
+    const body = {
+      type: parseMetaOptText("metaOptType"),
+      trend: parseMetaOptText("metaOptTrend"),
+      risk: parseMetaOptText("metaOptRisk"),
+    };
+    try {
+      const resp = await api("/api/train/meta_opts", {
+        method: "POST", body: JSON.stringify(body),
+      });
+      S.train.metaOpts = resp.meta_opts || {};
+      fillMetaOptions(S.train.historyOpts || {}, S.train.metaOpts);
+      $("metaOptsModal").classList.add("hidden");
+      toast("已保存候选");
+    } catch (e) {
+      toast("保存候选失败");
+    }
   }
 
   function trainCloseOf(chart, date) {
@@ -1677,7 +1740,7 @@
     return `条件单 ${order.type === "breakout" ? "突破" : "回调"} ` +
       `${(+order.price).toFixed(2)}`;
   }
-  // 建仓记录（买点类型/前期走势/盈亏比/胜率）拼成一行
+  // 建仓记录（信号K/走势类型/风险/盈亏比/胜率）拼成一行
   function buyMetaText(m) {
     if (!m) return "";
     const parts = [];
@@ -1687,6 +1750,33 @@
     if (m.winrate != null && m.winrate !== "") parts.push("胜率 " + m.winrate + "%");
     if (m.risk) parts.push("风险 " + m.risk);
     return parts.join(" · ");
+  }
+  // 历史回放 K 线视图：简洁展示信号K / 走势类型 / 风险 / 盈亏比 / 胜率
+  function roundMetaLine(m) {
+    if (!m) return "";
+    const cell = (label, val) =>
+      (val == null || val === "") ? "" : `<span class="rm">${label}</span>${val}`;
+    const parts = [];
+    if (m.type) parts.push(cell("信号K ", m.type));
+    if (m.trend) parts.push(cell("走势 ", m.trend));
+    if (m.risk) parts.push(cell("风险 ", m.risk));
+    if (m.rr != null && m.rr !== "") parts.push(cell("盈亏比 ", m.rr));
+    if (m.winrate != null && m.winrate !== "") parts.push(cell("胜率 ", m.winrate + "%"));
+    return parts.join("　");
+  }
+  // 历史回放时在 K 线视图显示 / 隐藏五项摘要
+  function renderRoundMeta() {
+    const box = $("trainRoundMeta");
+    if (!box) return;
+    const row = S.train.round;
+    const html = row && row.meta ? roundMetaLine(row.meta) : "";
+    if (html) {
+      box.innerHTML = html;
+      box.classList.remove("hidden");
+    } else {
+      box.innerHTML = "";
+      box.classList.add("hidden");
+    }
   }
   // 资金总量不带正负号
   function trainFmtCapital(v) {
@@ -1776,7 +1866,9 @@
         S.train.configLoaded = true;
         if (resp.config) trainApplyConfig(resp.config);
       }
-      fillMetaOptions(resp.meta_options);
+      S.train.metaOpts = resp.meta_opts || {};
+      S.train.historyOpts = resp.meta_options || {};
+      fillMetaOptions(S.train.historyOpts, S.train.metaOpts);
       renderTrainHistory();
       loadTrainCurve().catch(() => {});
       $("trainStatus").textContent = "";
@@ -2154,7 +2246,7 @@
     if (!S.train.active || !S.chart) return;
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     if (S.train.levelEditing) { toast("请先确认或取消止盈止损调整"); return; }
-    if (S.train.metaEdit) { toast("请先填写买点类型等信息"); return; }
+    if (S.train.metaEdit) { toast("请先选择信号K等信息"); return; }
     if (S.train.orderEditing) cancelOrderEdit();
     S.chart.nextDay();
     updateRevealInfo();
@@ -2196,7 +2288,7 @@
   function trainBuy() { vib(30, $("trainBuy")); openBuyMeta("buy"); }
   function trainSell() { vib([20, 40, 20], $("trainSell")); trainTrade("sell"); }
 
-  // ---- 建仓记录：买点类型 / 前期走势 / 盈亏比 / 胜率，买入和挂条件单都要先填 ----
+  // ---- 建仓记录：信号K / 走势类型 / 风险 / 盈亏比 / 胜率，买入和挂条件单都要先填 ----
   function openBuyMeta(mode) {
     if (!S.train.active || !S.train.session || !S.chart) return;
     if (S.train.needLevels || S.train.levelEditing) { toast("请先完成止盈止损设置"); return; }
@@ -2229,11 +2321,11 @@
     const rr = Number(rrRaw);
     const wr = Number(wrRaw);
     const risk = ($("metaRisk").value || "").trim();
-    if (!type) { toast("请先选择或填写买点类型"); return null; }
-    if (!trend) { toast("请先选择或填写前期走势"); return null; }
+    if (!type) { toast("请先选择信号K"); return null; }
+    if (!trend) { toast("请先选择走势类型"); return null; }
     if (rrRaw === "" || !(rr > 0)) { toast("请填写盈亏比，例如 3"); return null; }
     if (wrRaw === "" || !(wr >= 0 && wr <= 100)) { toast("请填写胜率 0-100"); return null; }
-    if (!risk) { toast("请先填写风险"); return null; }
+    if (!risk) { toast("请先选择风险"); return null; }
     S.train.metaDraft = { type, trend, rr: String(rr), wr: String(wr), risk };
     return { type, trend, rr, winrate: wr, risk };
   }
@@ -2772,6 +2864,7 @@
 
   function openChart(item) {
     S.train.round = null;
+    renderRoundMeta();
     $("trainNoteBox").classList.add("hidden");
     S.current = item;
     $("chartName").textContent = item.name || item.code;
@@ -2818,6 +2911,7 @@
     $("chartSheet").classList.add("hidden");
     S.current = null;
     S.train.round = null;
+    renderRoundMeta();
     $("trainNoteBox").classList.add("hidden");
     $("trainNote").value = "";
     $("trainResult").classList.add("hidden");
@@ -3081,6 +3175,7 @@
     if (!S.chart) return;
     const st = S.chart.state();
     if (!st) return;
+    renderRoundMeta();  // 历史回放时显示五项摘要，其余场景隐藏
     if (S.train.active) {
       $("chartActions").classList.add("hidden");
       $("trainBar").classList.remove("hidden");
@@ -3981,6 +4076,10 @@
       const hidden = $("trainCfgBody").classList.toggle("hidden");
       $("btnTrainCfgFold").textContent = hidden ? "展开" : "收起";
     });
+    $("btnMetaOpts").addEventListener("click", openMetaOpts);
+    $("metaOptsSave").addEventListener("click", saveMetaOpts);
+    $("metaOptsCancel").addEventListener("click",
+      () => $("metaOptsModal").classList.add("hidden"));
     $("btnCurveFold").addEventListener("click", () => {
       const hidden = $("curveBody").classList.toggle("hidden");
       $("btnCurveFold").textContent = hidden ? "展开" : "收起";
