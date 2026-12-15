@@ -35,6 +35,7 @@ import data
 import deepseek_client as ai
 from dsl import (CompiledPattern, PatternError, date_positions, df_to_arrays,
                  match_at, trading_days_in_range)
+from train_store import DeferredWriter
 
 WEB_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "web")
 mimetypes.add_type("application/manifest+json", ".webmanifest")
@@ -436,16 +437,16 @@ def _save_rules(content: str) -> dict:
 # ===================== 双盲 K 线训练 =====================
 
 _train_cache: dict = {"key": None, "data": None}
+# 写盘走后台合并线程，避免每一次 reveal / trade 都同步序列化整份文件
+_train_writer = DeferredWriter(TRAIN_FILE, _train_cache)
 
 
 def _read_train_raw() -> dict:
-    try:
-        st = os.stat(TRAIN_FILE)
-        key = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        return {"seq": 0, "sessions": []}
-    if _train_cache.get("data") is not None and _train_cache.get("key") == key:
-        return _train_cache["data"]
+    # 写盘改为后台后，磁盘可能暂时落后于内存；只要内存里有数据就直接返回，
+    # 不再用文件时间戳校验，否则后台落盘的瞬间会从磁盘重载旧快照覆盖新数据
+    d = _train_cache.get("data")
+    if d is not None:
+        return d
     try:
         with open(TRAIN_FILE, encoding="utf-8") as f:
             d = json.load(f)
@@ -457,26 +458,23 @@ def _read_train_raw() -> dict:
         d["sessions"] = []
     if not isinstance(d.get("seq"), int):
         d["seq"] = 0
-    _train_cache["key"] = key
     _train_cache["data"] = d
     return d
 
 
 def _write_train_raw(d: dict):
-    """紧凑写入并原子替换：训练历史常有几 MB，缩进格式写一次要一两秒。"""
-    tmp = TRAIN_FILE + ".tmp"
-    try:
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
-        os.replace(tmp, TRAIN_FILE)
-        st = os.stat(TRAIN_FILE)
-        _train_cache["key"] = (st.st_mtime_ns, st.st_size)
-        _train_cache["data"] = d
-    except Exception:  # noqa: BLE001
-        try:
-            os.remove(tmp)
-        except OSError:
-            pass
+    """登记写盘：缓存立即生效，真正的序列化放到后台线程合并落盘。
+
+    手机端每点一次「下一日」都会调用 reveal，若同步 json.dump 整份几 MB 的
+    历史文件（100 局约 0.5 秒），请求会被阻塞，点快了还会排队，表现为卡顿。
+    改为后台写盘后，请求只付出一次 deepcopy 快照的代价，立即返回。
+    """
+    _train_writer.schedule(d)
+
+
+def _flush_train_raw():
+    """同步落盘：结束 / 删除 / 重置 / 进程退出时调用，确保不丢数据。"""
+    _train_writer.flush()
 
 
 def _train_new_id(raw: dict) -> str:
@@ -3095,6 +3093,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self._err(404, "建仓记录不存在")
             trade["note"] = note
             _write_train_raw(raw)
+            _flush_train_raw()   # 笔记是用户显式保存，立即落盘
         return self._json({"ok": True, "id": rid, "note": note})
 
     def _train_detail(self, q: dict):
@@ -3299,20 +3298,22 @@ class Handler(BaseHTTPRequestHandler):
                         last = n - 1
                         cur = int(chart.get("reveal_end") or 0)
                         new = min(last, max(cur, reveal_end))
-                        chart["reveal_end"] = new
                         executed = None
                         bought = None
-                        if s.get("status") != "ended" and new > cur:
-                            executed = _train_auto_execute(s, cur, new)
-                            if not executed:
-                                bought = _train_auto_buy(s, cur, new)
-                        _write_train_raw(raw)
+                        # 揭示没推进就不写盘：前端关闭页面、重复上报等场景会
+                        # 大量发送相同 reveal_end，照写会白白阻塞请求
+                        if new > cur:
+                            chart["reveal_end"] = new
+                            if s.get("status") != "ended":
+                                executed = _train_auto_execute(s, cur, new)
+                                if not executed:
+                                    bought = _train_auto_buy(s, cur, new)
+                            _write_train_raw(raw)
                         out = {"ok": True, "executed": executed, "bought": bought}
                         if executed or bought:
                             out["session"] = _train_session_public(
                                 s, include_chart=False)["session"]
                         return self._json(out)
-                    _write_train_raw(raw)
                     return self._json({"ok": True, "executed": None, "bought": None})
             return self._err(404, "训练记录不存在")
 
@@ -3456,6 +3457,7 @@ class Handler(BaseHTTPRequestHandler):
             session["status"] = "ended"
             session.pop("order", None)
             _write_train_raw(raw)
+            _flush_train_raw()   # 本局结束：同步落盘，避免服务重启丢数据
             return self._json(_train_session_public(session, include_chart=True))
 
     def _train_reset(self, body: dict):
@@ -3469,6 +3471,7 @@ class Handler(BaseHTTPRequestHandler):
             raw = _read_train_raw()
             raw["capital"] = base
             _write_train_raw(raw)
+            _flush_train_raw()
         return self._json({"ok": True, "capital": base})
 
     def _train_delete(self, body: dict):
@@ -3483,6 +3486,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw["sessions"]) == before:
                 return self._err(404, "训练记录不存在")
             _write_train_raw(raw)
+            _flush_train_raw()
         return self._json({"ok": True})
 
     def _fav_add(self, body: dict):
@@ -3747,6 +3751,7 @@ def main():
     except KeyboardInterrupt:
         pass
     finally:
+        _flush_train_raw()   # 服务退出前把未落盘的训练进度刷到磁盘
         httpd.server_close()
 
 

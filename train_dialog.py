@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QComboBox,
 
 import data
 from chart import KLineChart
+from train_store import DeferredWriter
 
 TRAIN_FILE = os.path.join(data.app_data_dir(), "train_sessions.json")
 TRAIN_BASE_DEFAULT = 100000      # 默认模拟本金（满仓进出，无需设置仓位）
@@ -65,19 +66,19 @@ DEFAULT_META = {
 _lock = threading.RLock()
 # 训练历史文件可能到几 MB，反复 json.load 会明显拖慢界面，按 mtime+大小缓存
 _read_cache: dict = {"key": None, "data": None}
+# 写盘走后台合并线程，避免每一步都同步序列化整份文件导致界面卡顿
+_writer = DeferredWriter(TRAIN_FILE, _read_cache)
 
 
 # ===================== 数据存储与计算（与手机版同规则） =====================
 
 def _read_raw() -> dict:
     with _lock:
-        try:
-            st = os.stat(TRAIN_FILE)
-            key = (st.st_mtime_ns, st.st_size)
-        except OSError:
-            return {"seq": 0, "sessions": []}
-        if _read_cache.get("data") is not None and _read_cache.get("key") == key:
-            return _read_cache["data"]
+        # 写盘改为后台后，磁盘可能暂时落后于内存；只要内存里有数据就直接返回，
+        # 不再用文件时间戳校验，否则后台落盘的瞬间会从磁盘重载旧快照覆盖新数据
+        d = _read_cache.get("data")
+        if d is not None:
+            return d
         try:
             with open(TRAIN_FILE, encoding="utf-8") as f:
                 d = json.load(f)
@@ -89,27 +90,23 @@ def _read_raw() -> dict:
             d["sessions"] = []
         if not isinstance(d.get("seq"), int):
             d["seq"] = 0
-        _read_cache["key"] = key
         _read_cache["data"] = d
         return d
 
 
 def _write_raw(d: dict):
-    """紧凑写入并原子替换：比缩进格式快约三倍，且避免写一半损坏文件。"""
-    tmp = TRAIN_FILE + ".tmp"
-    with _lock:
-        try:
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(d, f, ensure_ascii=False, separators=(",", ":"))
-            os.replace(tmp, TRAIN_FILE)
-            st = os.stat(TRAIN_FILE)
-            _read_cache["key"] = (st.st_mtime_ns, st.st_size)
-            _read_cache["data"] = d
-        except Exception:  # noqa: BLE001
-            try:
-                os.remove(tmp)
-            except OSError:
-                pass
+    """登记写盘：缓存立即生效，真正的序列化放到后台线程合并落盘。
+
+    每一步（下一日 / 买卖 / 设条件单）都调用本函数；若同步 json.dump 整份
+    几 MB 的文件，100 局就要约 0.5 秒，是训练卡顿的主因。改为后台写盘后，
+    调用方只付出一次 deepcopy 快照的代价（几十毫秒），不再阻塞界面。
+    """
+    _writer.schedule(d)
+
+
+def _flush_raw():
+    """同步落盘：结束训练 / 删除 / 关闭窗口等关键节点调用，确保不丢数据。"""
+    _writer.flush()
 
 
 def _new_id(raw: dict) -> str:
@@ -2283,6 +2280,7 @@ class TrainDialog(QDialog):
             s["status"] = "ended"
             s.pop("order", None)
             self._commit(raw, s)
+            _flush_raw()   # 本局结束：同步落盘，避免进程异常退出丢数据
         self.active = False
         self.need_levels = False
         self._close_level_edit()
@@ -2374,6 +2372,7 @@ class TrainDialog(QDialog):
         raw = _read_raw()
         raw["capital"] = base
         _write_raw(raw)
+        _flush_raw()
         self.reload_history()
         self._status(f"已重置，下一局从 {_fmt_capital(base)} 开始")
 
@@ -2439,6 +2438,7 @@ class TrainDialog(QDialog):
             if trade is not None:
                 trade["note"] = text
                 _write_raw(raw)
+                _flush_raw()   # 笔记是用户显式保存，立即落盘
                 for row in self.rounds:
                     if row.get("id") == rid:
                         row["note"] = text
@@ -2633,6 +2633,7 @@ class TrainDialog(QDialog):
         if th is not None and th.isRunning():
             th.setParent(None)   # 避免窗口销毁时连带销毁运行中的线程
         self.settings.setValue("train_geom", self.saveGeometry())
+        _flush_raw()   # 关闭训练窗口前把未落盘的进度刷到磁盘
         super().closeEvent(e)
 
 
