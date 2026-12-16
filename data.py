@@ -593,6 +593,11 @@ def _bs_rows(code: str, beg: str, end: str) -> list:
     """优先走并行子进程；子进程不可用时退回本进程串行。"""
     try:
         return _bs_pool().submit(_bs_child_query, code, beg, end).result(timeout=25)
+    except TimeoutError:
+        # 子进程超时：BaoStock 的登录/查询没有超时参数，网络不通时会一直挂着。
+        # 此时不再退回本进程串行（会真的卡死取数），直接熔断该源。
+        _source_result("baostock", False)
+        raise
     except Exception:  # noqa: BLE001
         return _bs_query_inline(code, beg, end)
 
@@ -734,27 +739,38 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                        ).reset_index(drop=True)
         df.attrs["source"] = "eastmoney"
     else:
-        # 东财被风控时按“新浪（快、可并发）→ BaoStock（前复权）→ 腾讯”兜底；
-        # 新浪是不复权数据，出现除权跳空时再单独用 BaoStock 校正。
+        # 东财被风控时按“新浪（快、可并发）→ 腾讯（前复权、有全历史）→
+        # BaoStock（前复权）”兜底；新浪是不复权数据，出现除权跳空时再单独校正。
         fallbacks = [("新浪", "sina", _fetch_kline_sina),
-                     ("BaoStock", "baostock", _fetch_kline_baostock),
-                     ("腾讯", "tencent", _fetch_kline_tencent)]
+                     ("腾讯", "tencent", _fetch_kline_tencent),
+                     ("BaoStock", "baostock", _fetch_kline_baostock)]
         errors = []
         all_empty = True
+        # 起点不够早的候选：个股上市晚于请求起点时，各源起点都会偏晚，仍可用
+        short = None
+        late_beg = (datetime.strptime(beg, "%Y%m%d")
+                    + timedelta(days=20)).strftime("%Y-%m-%d")
         for label, source_key, fetcher in fallbacks:
             if not _source_available(source_key):
                 all_empty = False
                 errors.append(f"{label}暂时熔断")
                 continue
             try:
-                df = fetcher(code, beg, end)
-                if df is None or df.empty:
+                cand = fetcher(code, beg, end)
+                if cand is None or cand.empty:
                     raise RuntimeError(f"{label}返回空")
-                # 新浪只能给最近约千根：请求更早的区间时它“成功”返回了近期数据，
-                # 但裁剪后为空，必须换下一个源（腾讯/BaoStock 有完整历史），
-                # 否则较早起始日期的训练会一直提示无数据。
-                if _slice_kline(df, beg, end).empty:
+                # 新浪只给最近约 2400 根：请求更早的区间时它会“成功”返回近期数据，
+                # 裁剪后也非空（与请求区间尾部重叠），但请求起点那段历史根本没有，
+                # 于是起点在区间之前的训练永远取不到数据。必须换有全历史的源。
+                if _slice_kline(cand, beg, end).empty:
                     raise RuntimeError(f"{label}未覆盖请求区间（返回空）")
+                first = str(cand["date"].iloc[0])[:10]
+                if first > late_beg:
+                    errors.append(f"{label}最早仅到 {first}")
+                    if short is None or first < short[2]:
+                        short = (cand, source_key, first)
+                    continue
+                df = cand
                 _source_result(source_key, True)
                 break
             except Exception as e:  # noqa: BLE001
@@ -765,7 +781,11 @@ def fetch_kline(code: str, beg: str, end: str, force: bool = False,
                     all_empty = False
                 errors.append(f"{label} {msg}")
         else:
-            if all_empty:
+            if short is not None:
+                # 各源起点都偏晚：用起点最早的那份（上市晚于请求起点属正常情况）
+                df = short[0]
+                _source_result(short[1], True)
+            elif all_empty:
                 # 各源都表示该区间无数据：返回空表，属于“无数据”而不是取数失败
                 df = pd.DataFrame(columns=KLINE_FIELDS)
                 df.attrs["source"] = "none"
