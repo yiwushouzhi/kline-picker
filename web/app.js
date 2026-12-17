@@ -4456,6 +4456,7 @@
   }
 
   async function init() {
+    installBackGuard();
     bind();
     bindMetaPickers();
     $("dslText").value = JSON.stringify(DEFAULT_DSL, null, 2);
@@ -4466,6 +4467,46 @@
     } catch (e) {
       if (!(e instanceof AuthError)) showLogin("无法连接服务端");
     }
+  }
+
+  // ---- 返回键保护：误触返回 / 屏幕边缘侧滑不再直接退出到浏览器首页 ----
+  let backArmedAt = 0;
+
+  function closeOneOverlay() {
+    // 有弹窗/浮层时，返回只关掉最上面那个
+    const steps = [
+      ["modal", () => closeModal(null)],
+      ["planModal", () => closePlanModal()],
+      ["datePicker", () => closeDatePicker()],
+      ["metaOptsModal", () => $("metaOptsModal").classList.add("hidden")],
+      ["trainResult", () => hideTrainResult()],
+      ["chartConfirm", () => $("chartConfirmCancel").click()],
+    ];
+    for (const [id, close] of steps) {
+      const el = $(id);
+      if (!el || el.classList.contains("hidden")) continue;
+      try { close(); } catch (e) { /* 忽略 */ }
+      return true;
+    }
+    return false;
+  }
+
+  function pushBackGuard() {
+    try { history.pushState({ klineGuard: 1 }, ""); } catch (e) { /* 忽略 */ }
+  }
+
+  function installBackGuard() {
+    if (!window.history || !history.pushState) return;
+    pushBackGuard();
+    window.addEventListener("popstate", () => {
+      if (closeOneOverlay()) { pushBackGuard(); return; }
+      const now = Date.now();
+      // 2 秒内连按两次返回才真正退出，避免滑动图表时误触直接离开
+      if (now - backArmedAt < 2000) { backArmedAt = 0; return; }
+      backArmedAt = now;
+      pushBackGuard();
+      toast("再按一次返回退出");
+    });
   }
 
   window.addEventListener("error", (e) => {
