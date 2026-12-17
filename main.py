@@ -1383,15 +1383,15 @@ class MainWindow(QMainWindow):
     # ---------------- 外观 ----------------
     def _build_train_menu(self):
         menu = self.menuBar().addMenu("训练")
-        act = menu.addAction("双盲K线训练…")
+        act = menu.addAction("五分钟训练…")
         act.triggered.connect(self._open_train)
 
     def _open_train(self):
-        """打开电脑端双盲训练窗口（与手机版同一套规则）。"""
-        from train_dialog import TrainDialog
+        """打开电脑端五分钟训练窗口（选股 → 开盘 → 买卖 → 结算）。"""
+        from train_intraday import IntradayTrainDialog
         dlg = getattr(self, "_train_dlg", None)
         if dlg is None:
-            dlg = TrainDialog(self, self.settings)
+            dlg = IntradayTrainDialog(self, self.settings)
             self._train_dlg = dlg
         dlg.show()
         dlg.raise_()

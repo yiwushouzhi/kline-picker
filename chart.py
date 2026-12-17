@@ -1494,7 +1494,7 @@ class KLineChart(QWidget):
 
     def _paint_markers(self, p: QPainter, x, y):
         """训练成交标记：买点画在最低价下方，卖点画在最高价上方。"""
-        if not self._markers or self._mode != "day":
+        if not self._markers:
             return
         fm = p.fontMetrics()
         for m in self._markers:
@@ -1503,7 +1503,10 @@ class KLineChart(QWidget):
                 price = float(m.get("price"))
             except (TypeError, ValueError):
                 continue
-            if not (0 <= i < len(self._dates)) or i > self._reveal_end:
+            if not (0 <= i < len(self._dates)):
+                continue
+            # 日K按揭示进度隐藏未来标记；分钟模式的数据本身已按进度截断
+            if self._mode == "day" and i > self._reveal_end:
                 continue
             buy = m.get("type") == "buy"
             color = self._train_color("buy" if buy else "sell")
