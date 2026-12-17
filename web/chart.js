@@ -11,7 +11,7 @@
   const MAX_DAY_BARS = 400;
   const MAX_INTRA_BARS = 600;
   const MA_COLORS = ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4",
-    "#e8890c", "#9aa4b2"];
+    "#e08a5f", "#8fbf6f"];
 
   function fmtPrice(v) {
     if (v == null || isNaN(v)) return "—";
@@ -32,7 +32,7 @@
       this.canvas = canvas;
       this.ctx = canvas.getContext("2d");
       this.opts = Object.assign({
-        up: UP, down: DOWN, maPeriods: [5, 10, 20, 30],
+        up: UP, down: DOWN, maPeriods: [5, 10, 20, 30, 120, 250],
         maColors: MA_COLORS, maWidth: 1.2, light: false, chartBg: "",
       }, opts || {});
       this.mode = "day";

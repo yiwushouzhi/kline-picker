@@ -174,8 +174,9 @@
   const DEFAULT_APP = {
     theme: "dark", accent: "#e5484d", density: "normal", font_size: 15,
     chart_bg: "", up: "#e2575f", down: "#2fa88a",
-    ma_periods: [5, 10, 20, 30],
-    ma_colors: ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4"], ma_width: 1.2,
+    ma_periods: [5, 10, 20, 30, 120, 250],
+    ma_colors: ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4",
+      "#e08a5f", "#8fbf6f"], ma_width: 1.2,
   };
 
   function normalizeApp(a) {

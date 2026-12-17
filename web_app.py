@@ -53,7 +53,7 @@ RULES_FILE = os.path.join(data.app_data_dir(), "rules.json")
 DEFAULT_FAV_FOLDER = "默认收藏夹"
 REVEAL_AFTER_BARS = 5        # 与电脑版 chart.REVEAL_AFTER_BARS 保持一致
 PRE_BARS = 220               # 手机端只下发命中日前后一段，控制传输体积
-KLINE_LOOKBACK_DAYS = 420    # 图表只需命中日前 220 根K线，取 420 天足够，减少取数量
+KLINE_LOOKBACK_DAYS = 780    # 图表要显示年线(250日)，往前多取一段，保证整屏都有值
 
 # 操作系统（按收藏夹）与个股操作（按收藏夹+个股）字段。
 FOLDER_PLAN_FIELDS = (
@@ -123,8 +123,9 @@ DEFAULT_APP = {
     "chart_bg": "",
     "up": "#e2575f",
     "down": "#2fa88a",
-    "ma_periods": [5, 10, 20, 30],
-    "ma_colors": ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4"],
+    "ma_periods": [5, 10, 20, 30, 120, 250],
+    "ma_colors": ["#e6c07b", "#6cb6ff", "#c58fd6", "#59b8c4",
+                  "#e08a5f", "#8fbf6f"],
     "ma_width": 1.2,
 }
 THEME_KEYS = ("dark", "light", "eye")
@@ -1369,6 +1370,9 @@ def _appearance() -> dict:
                    if int(p) > 0]
     except (TypeError, ValueError):
         periods = []
+    # 老配置只有 5/10/20/30 时，自动补上均线半年线(120)和年线(250)
+    if periods == [5, 10, 20, 30]:
+        periods = periods + [120, 250]
     app["ma_periods"] = periods[:6] or list(DEFAULT_APP["ma_periods"])
     colors = [str(c) for c in (app.get("ma_colors") or [])]
     if len(colors) != len(app["ma_periods"]):
