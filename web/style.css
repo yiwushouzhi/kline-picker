@@ -584,8 +584,14 @@ textarea {
   word-break: break-all; line-height: 1.5;
 }
 .train-round-meta .rm { color: var(--muted); }
-/* 候选设置弹窗 */
+/* 建仓设置弹窗 */
 .meta-opt-label { display: block; font-size: 12px; color: var(--muted); margin: 8px 0 3px; }
+.meta-req-grid {
+  display: grid; grid-template-columns: 1fr 1fr; gap: 6px 10px;
+  margin: 10px 0 4px; font-size: 13px;
+}
+.meta-req-grid label { display: flex; align-items: center; gap: 6px; }
+.meta-req-grid input { width: 16px; height: 16px; }
 #metaOptsModal textarea { min-height: 64px; }
 #btnOrder { padding: 10px 12px; }
 #btnLevelEdit { padding: 10px 8px; font-size: 12.5px; }

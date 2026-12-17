@@ -342,6 +342,28 @@ def _save_meta_user_opts(opts: dict):
     _write_raw(raw)
 
 
+# 建仓记录五项：是否必填可在「候选设置」里改，不必填的不出现在训练界面
+META_KEYS = ("type", "trend", "risk", "rr", "winrate")
+META_CAPS = {"type": "信号K", "trend": "走势类型", "risk": "风险",
+             "rr": "盈亏比", "winrate": "胜率"}
+
+
+def _meta_req(raw: dict) -> dict:
+    """五项建仓记录是否必填；未设置时默认全部必填（与原行为一致）。"""
+    m = raw.get("meta_req") if isinstance(raw, dict) else None
+    out = {}
+    for k in META_KEYS:
+        v = m.get(k) if isinstance(m, dict) else None
+        out[k] = True if v is None else bool(v)
+    return out
+
+
+def _save_meta_req(req: dict):
+    raw = _read_raw()
+    raw["meta_req"] = {k: bool(req.get(k, True)) for k in META_KEYS}
+    _write_raw(raw)
+
+
 def _meta_clean(raw):
     """建仓记录：信号K、走势类型、风险、盈亏比、胜率。"""
     if not isinstance(raw, dict):
@@ -873,21 +895,39 @@ def _fmt_capital(v) -> str:
 
 
 class MetaOptsDialog(QDialog):
-    """设置信号K / 走势类型 / 风险的下拉候选，每行一个。"""
+    """设置建仓五项是否必填，以及信号K / 走势类型 / 风险的候选。"""
     FIELDS = (("type", "信号K"), ("trend", "走势类型"), ("risk", "风险"))
 
-    def __init__(self, parent, user: dict):
+    def __init__(self, parent, user: dict, req: dict | None = None):
         super().__init__(parent)
-        self.setWindowTitle("建仓候选设置")
-        self.resize(420, 480)
+        self.setWindowTitle("建仓设置")
+        self.resize(440, 620)
+        req = req or {}
         v = QVBoxLayout(self)
-        hint = QLabel("每行一个候选项，空行忽略；未填写的类别自动用默认候选。")
+        hint = QLabel("取消勾选「必填」的项，训练时不会出现在建仓记录里。"
+                      "候选项每行一个，空行忽略；未填写的类别自动用默认候选。")
         hint.setStyleSheet("color:#8b93a3;")
         hint.setWordWrap(True)
         v.addWidget(hint)
+
+        rg = QGridLayout()
+        rg.setHorizontalSpacing(8)
+        rg.setVerticalSpacing(4)
+        self.req_boxes = {}
+        for i, key in enumerate(META_KEYS):
+            cap = META_CAPS[key]
+            rg.addWidget(QLabel(cap), i // 2, (i % 2) * 2)
+            chk = QCheckBox("必填")
+            chk.setChecked(bool(req.get(key, True)))
+            rg.addWidget(chk, i // 2, (i % 2) * 2 + 1)
+            self.req_boxes[key] = chk
+        rg.setColumnStretch(1, 1)
+        rg.setColumnStretch(3, 1)
+        v.addLayout(rg)
+
         self.editors = {}
         for key, cap in self.FIELDS:
-            v.addWidget(QLabel(cap))
+            v.addWidget(QLabel(f"{cap}候选"))
             ed = QPlainTextEdit()
             ed.setPlaceholderText("每行一个，例如 突破")
             ed.setPlainText("\n".join(user.get(key) or []))
@@ -913,6 +953,9 @@ class MetaOptsDialog(QDialog):
                     vals.append(s)
             out[key] = vals[:40]
         return out
+
+    def get_required(self) -> dict:
+        return {k: bool(box.isChecked()) for k, box in self.req_boxes.items()}
 
 
 # ===================== 训练窗口 =====================
@@ -947,11 +990,13 @@ class TrainDialog(QDialog):
         self._curve_mode = "account"
         self._start_thread: SampleThread | None = None
         self._overlay_thread: OverlayThread | None = None
+        self._meta_req: dict = {k: True for k in META_KEYS}
         self._build_ui()
         self._style_chart()
         self._restore_geometry()
         self._apply_saved_config()
         self._fill_meta_options()
+        self._apply_meta_req()
         self.reload_history()
         QTimer.singleShot(0, self._maybe_resume)
 
@@ -976,7 +1021,7 @@ class TrainDialog(QDialog):
         top.addWidget(self.lbl_capital)
         self.btn_reset = QPushButton("重置资金")
         top.addWidget(self.btn_reset)
-        self.btn_meta_opts = QPushButton("候选设置")
+        self.btn_meta_opts = QPushButton("建仓设置")
         top.addWidget(self.btn_meta_opts)
         self.btn_start = QPushButton("开始训练")
         top.addWidget(self.btn_start)
@@ -1134,24 +1179,29 @@ class TrainDialog(QDialog):
             btn.setAutoRepeatInterval(90)
             btn.setMaximumWidth(34)
 
-        # 建仓记录表单
-        self.meta_bar = QGroupBox("建仓记录（全部必填）")
+        # 建仓记录表单（哪些项需要填写由「候选设置」决定）
+        self.meta_bar = QGroupBox("建仓记录")
         mg = QGridLayout(self.meta_bar)
-        mg.addWidget(QLabel("信号K"), 0, 0)
+        self.lbl_m_type = QLabel("信号K")
+        mg.addWidget(self.lbl_m_type, 0, 0)
         self.cb_m_type = QComboBox()
         mg.addWidget(self.cb_m_type, 0, 1)
-        mg.addWidget(QLabel("走势类型"), 0, 2)
+        self.lbl_m_trend = QLabel("走势类型")
+        mg.addWidget(self.lbl_m_trend, 0, 2)
         self.cb_m_trend = QComboBox()
         mg.addWidget(self.cb_m_trend, 0, 3)
-        mg.addWidget(QLabel("盈亏比"), 0, 4)
+        self.lbl_m_rr = QLabel("盈亏比")
+        mg.addWidget(self.lbl_m_rr, 0, 4)
         self.cb_m_rr = QComboBox()
         self.cb_m_rr.setEditable(True)
         mg.addWidget(self.cb_m_rr, 0, 5)
-        mg.addWidget(QLabel("胜率%"), 0, 6)
+        self.lbl_m_wr = QLabel("胜率%")
+        mg.addWidget(self.lbl_m_wr, 0, 6)
         self.cb_m_wr = QComboBox()
         self.cb_m_wr.setEditable(True)
         mg.addWidget(self.cb_m_wr, 0, 7)
-        mg.addWidget(QLabel("风险"), 1, 0)
+        self.lbl_m_risk = QLabel("风险")
+        mg.addWidget(self.lbl_m_risk, 1, 0)
         self.cb_m_risk = QComboBox()
         mg.addWidget(self.cb_m_risk, 1, 1, 1, 5)
         self.btn_meta_ok = QPushButton("确认买入")
@@ -1462,16 +1512,40 @@ class TrainDialog(QDialog):
                 cb.setEditText(cur)
             cb.blockSignals(False)
 
+    def _apply_meta_req(self, raw: dict | None = None):
+        """按设置隐藏不必填的项，布局会自动收拢。"""
+        self._meta_req = _meta_req(raw if raw is not None else _read_raw())
+        pairs = ((self.lbl_m_type, self.cb_m_type, "type"),
+                 (self.lbl_m_trend, self.cb_m_trend, "trend"),
+                 (self.lbl_m_rr, self.cb_m_rr, "rr"),
+                 (self.lbl_m_wr, self.cb_m_wr, "winrate"),
+                 (self.lbl_m_risk, self.cb_m_risk, "risk"))
+        shown = 0
+        for lbl, w, key in pairs:
+            need = bool(self._meta_req.get(key, True))
+            lbl.setText(META_CAPS[key] + ("*" if need else ""))
+            lbl.setVisible(need)
+            w.setVisible(need)
+            if need:
+                shown += 1
+        if shown == len(META_KEYS):
+            self.meta_bar.setTitle("建仓记录（全部必填）")
+        elif shown == 0:
+            self.meta_bar.setTitle("建仓记录（无需填写）")
+        else:
+            self.meta_bar.setTitle("建仓记录（* 为必填）")
+
     def _open_meta_opts(self):
         raw = _read_raw()
         user = _meta_user_opts(raw)
-        dlg = MetaOptsDialog(self, user)
+        dlg = MetaOptsDialog(self, user, _meta_req(raw))
         if dlg.exec() != QDialog.Accepted:
             return
-        vals = dlg.get_values()
-        _save_meta_user_opts(vals)
+        _save_meta_user_opts(dlg.get_values())
+        _save_meta_req(dlg.get_required())
         self._fill_meta_options()
-        self._status("已更新信号K / 走势类型 / 风险候选")
+        self._apply_meta_req()
+        self._status("已更新建仓设置")
 
     # ---------------- 历史 / 统计 ----------------
     def reload_history(self):
@@ -1858,7 +1932,12 @@ class TrainDialog(QDialog):
         self.cb_m_risk.setCurrentText(d.get("risk") or "")
         self.btn_meta_ok.setText("挂单" if mode == "order" else "确认买入")
         self.meta_bar.show()
-        self.cb_m_type.setFocus()
+        for key, w in (("type", self.cb_m_type), ("trend", self.cb_m_trend),
+                       ("rr", self.cb_m_rr), ("winrate", self.cb_m_wr),
+                       ("risk", self.cb_m_risk)):
+            if self._meta_req.get(key, True):
+                w.setFocus()
+                break
         self._update_actions()
 
     def _close_meta(self):
@@ -1868,38 +1947,49 @@ class TrainDialog(QDialog):
         self._update_actions()
 
     def _read_meta(self):
-        type_v = str(self.cb_m_type.currentData() or "").strip()
-        trend_v = str(self.cb_m_trend.currentData() or "").strip()
-        rr_raw = self.cb_m_rr.currentText().strip()
-        wr_raw = self.cb_m_wr.currentText().strip()
-        risk = str(self.cb_m_risk.currentData() or "").strip()
-        if not type_v:
-            self._status("请先选择信号K")
-            return None
-        if not trend_v:
-            self._status("请先选择走势类型")
-            return None
-        try:
-            rr = float(rr_raw)
-        except (TypeError, ValueError):
-            rr = 0.0
-        if rr <= 0:
-            self._status("请填写盈亏比，例如 3")
-            return None
-        try:
-            wr = float(wr_raw)
-        except (TypeError, ValueError):
-            wr = -1.0
-        if not (0 <= wr <= 100):
-            self._status("请填写胜率 0-100")
-            return None
-        if not risk:
-            self._status("请先选择风险")
-            return None
-        self.meta_draft = {"type": type_v, "trend": trend_v,
-                           "rr": f"{rr:g}", "wr": f"{wr:g}", "risk": risk}
-        return {"type": type_v, "trend": trend_v, "rr": rr,
-                "winrate": wr, "risk": risk}
+        req = self._meta_req
+        out: dict = {}
+        draft: dict = {}
+        if req.get("type"):
+            v = str(self.cb_m_type.currentData() or "").strip()
+            if not v:
+                self._status("请先选择信号K")
+                return None
+            out["type"] = draft["type"] = v
+        if req.get("trend"):
+            v = str(self.cb_m_trend.currentData() or "").strip()
+            if not v:
+                self._status("请先选择走势类型")
+                return None
+            out["trend"] = draft["trend"] = v
+        if req.get("rr"):
+            try:
+                rr = float(self.cb_m_rr.currentText().strip())
+            except (TypeError, ValueError):
+                rr = 0.0
+            if rr <= 0:
+                self._status("请填写盈亏比，例如 3")
+                return None
+            out["rr"] = rr
+            draft["rr"] = f"{rr:g}"
+        if req.get("winrate"):
+            try:
+                wr = float(self.cb_m_wr.currentText().strip())
+            except (TypeError, ValueError):
+                wr = -1.0
+            if not (0 <= wr <= 100):
+                self._status("请填写胜率 0-100")
+                return None
+            out["winrate"] = wr
+            draft["wr"] = f"{wr:g}"
+        if req.get("risk"):
+            v = str(self.cb_m_risk.currentData() or "").strip()
+            if not v:
+                self._status("请先选择风险")
+                return None
+            out["risk"] = draft["risk"] = v
+        self.meta_draft = draft
+        return out
 
     def _confirm_meta(self):
         if not self.meta_editing:

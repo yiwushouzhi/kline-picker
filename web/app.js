@@ -1574,6 +1574,31 @@
   };
   const META_LIMIT = 8;
 
+  // 建仓五项是否必填：未设置时全部必填（与电脑端一致）
+  const META_REQ_KEYS = ["type", "trend", "risk", "rr", "winrate"];
+  function normalizeMetaReq(req) {
+    const out = {};
+    META_REQ_KEYS.forEach((k) => { out[k] = !(req && req[k] === false); });
+    return out;
+  }
+
+  // 不必填的项直接隐藏，训练时不再出现
+  function applyMetaReq(req) {
+    const r = normalizeMetaReq(req);
+    S.train.metaReq = r;
+    ["type", "trend", "risk"].forEach((k) => {
+      const id = "metaRow" + k.charAt(0).toUpperCase() + k.slice(1);
+      const el = $(id);
+      if (el) el.classList.toggle("hidden", !r[k]);
+    });
+    [["rr", "metaRRLabel"], ["rr", "metaRREdit"],
+     ["winrate", "metaWRLabel"], ["winrate", "metaWREdit"],
+     ["winrate", "metaWRUnit"]].forEach(([k, id]) => {
+      const el = $(id);
+      if (el) el.classList.toggle("hidden", !r[k]);
+    });
+  }
+
   function fillMetaOptions(historyOpts, userOpts) {
     const hist = historyOpts || {};
     const user = userOpts || {};
@@ -1638,7 +1663,7 @@
     });
   }
 
-  // 建仓候选设置：信号K / 走势类型 / 风险，每行一个
+  // 建仓设置：五项是否必填 + 信号K / 走势类型 / 风险候选
   async function openMetaOpts() {
     try {
       const resp = await api("/api/train/meta_opts");
@@ -1646,9 +1671,15 @@
       $("metaOptType").value = (mo.type || []).join("\n");
       $("metaOptTrend").value = (mo.trend || []).join("\n");
       $("metaOptRisk").value = (mo.risk || []).join("\n");
+      const rq = normalizeMetaReq(resp.meta_req);
+      $("metaReqType").checked = rq.type;
+      $("metaReqTrend").checked = rq.trend;
+      $("metaReqRisk").checked = rq.risk;
+      $("metaReqRR").checked = rq.rr;
+      $("metaReqWR").checked = rq.winrate;
       $("metaOptsModal").classList.remove("hidden");
     } catch (e) {
-      toast("加载候选失败");
+      toast("加载建仓设置失败");
     }
   }
 
@@ -1666,6 +1697,13 @@
       type: parseMetaOptText("metaOptType"),
       trend: parseMetaOptText("metaOptTrend"),
       risk: parseMetaOptText("metaOptRisk"),
+      req: {
+        type: $("metaReqType").checked,
+        trend: $("metaReqTrend").checked,
+        risk: $("metaReqRisk").checked,
+        rr: $("metaReqRR").checked,
+        winrate: $("metaReqWR").checked,
+      },
     };
     try {
       const resp = await api("/api/train/meta_opts", {
@@ -1673,10 +1711,11 @@
       });
       S.train.metaOpts = resp.meta_opts || {};
       fillMetaOptions(S.train.historyOpts || {}, S.train.metaOpts);
+      applyMetaReq(resp.meta_req || body.req);
       $("metaOptsModal").classList.add("hidden");
-      toast("已保存候选");
+      toast("已保存建仓设置");
     } catch (e) {
-      toast("保存候选失败");
+      toast("保存建仓设置失败");
     }
   }
 
@@ -1881,6 +1920,7 @@
       S.train.metaOpts = resp.meta_opts || {};
       S.train.historyOpts = resp.meta_options || {};
       fillMetaOptions(S.train.historyOpts, S.train.metaOpts);
+      applyMetaReq(resp.meta_req);
       renderTrainHistory();
       loadTrainCurve().catch(() => {});
       $("trainStatus").textContent = "";
@@ -2315,7 +2355,14 @@
     $("metaOk").textContent = mode === "order" ? "挂单" : "确认买入";
     $("buyMetaBar").classList.remove("hidden");
     updateRevealInfo();
-    setTimeout(() => { try { $("metaType").focus(); } catch (e) { /* 忽略 */ } }, 60);
+    setTimeout(() => {
+      ["metaType", "metaTrend", "metaRisk", "metaRR", "metaWR"].some((id) => {
+        const el = $(id);
+        if (!el || el.closest(".hidden")) return false;
+        try { el.focus(); } catch (err) { /* 忽略 */ }
+        return true;
+      });
+    }, 60);
   }
 
   function closeBuyMeta() {
@@ -2326,20 +2373,40 @@
   }
 
   function readBuyMeta() {
-    const type = ($("metaType").value || "").trim();
-    const trend = ($("metaTrend").value || "").trim();
-    const rrRaw = $("metaRR").value;
-    const wrRaw = $("metaWR").value;
-    const rr = Number(rrRaw);
-    const wr = Number(wrRaw);
-    const risk = ($("metaRisk").value || "").trim();
-    if (!type) { toast("请先选择信号K"); return null; }
-    if (!trend) { toast("请先选择走势类型"); return null; }
-    if (rrRaw === "" || !(rr > 0)) { toast("请填写盈亏比，例如 3"); return null; }
-    if (wrRaw === "" || !(wr >= 0 && wr <= 100)) { toast("请填写胜率 0-100"); return null; }
-    if (!risk) { toast("请先选择风险"); return null; }
-    S.train.metaDraft = { type, trend, rr: String(rr), wr: String(wr), risk };
-    return { type, trend, rr, winrate: wr, risk };
+    const r = S.train.metaReq || normalizeMetaReq(null);
+    const out = {};
+    const draft = {};
+    if (r.type) {
+      const type = ($("metaType").value || "").trim();
+      if (!type) { toast("请先选择信号K"); return null; }
+      out.type = draft.type = type;
+    }
+    if (r.trend) {
+      const trend = ($("metaTrend").value || "").trim();
+      if (!trend) { toast("请先选择走势类型"); return null; }
+      out.trend = draft.trend = trend;
+    }
+    if (r.rr) {
+      const rrRaw = $("metaRR").value;
+      const rr = Number(rrRaw);
+      if (rrRaw === "" || !(rr > 0)) { toast("请填写盈亏比，例如 3"); return null; }
+      out.rr = rr;
+      draft.rr = String(rr);
+    }
+    if (r.winrate) {
+      const wrRaw = $("metaWR").value;
+      const wr = Number(wrRaw);
+      if (wrRaw === "" || !(wr >= 0 && wr <= 100)) { toast("请填写胜率 0-100"); return null; }
+      out.winrate = wr;
+      draft.wr = String(wr);
+    }
+    if (r.risk) {
+      const risk = ($("metaRisk").value || "").trim();
+      if (!risk) { toast("请先选择风险"); return null; }
+      out.risk = draft.risk = risk;
+    }
+    S.train.metaDraft = draft;
+    return out;
   }
 
   async function confirmBuyMeta() {

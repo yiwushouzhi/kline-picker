@@ -701,8 +701,21 @@ def _train_meta_user_opts(raw: dict) -> dict:
     return out
 
 
+TRAIN_META_KEYS = ("type", "trend", "risk", "rr", "winrate")
+
+
+def _train_meta_req(raw: dict) -> dict:
+    """五项建仓记录是否必填；未设置时默认全部必填（与电脑端一致）。"""
+    m = raw.get("meta_req") if isinstance(raw, dict) else None
+    out = {}
+    for k in TRAIN_META_KEYS:
+        v = m.get(k) if isinstance(m, dict) else None
+        out[k] = True if v is None else bool(v)
+    return out
+
+
 def _train_save_meta_user_opts(opts: dict) -> dict:
-    """把用户设置的下拉候选写回 train_sessions.json 顶层 meta_opts。"""
+    """把用户设置的下拉候选与必填开关写回 train_sessions.json 顶层。"""
     raw = _read_train_raw()
     clean: dict = {}
     for k in ("type", "trend", "risk"):
@@ -716,6 +729,9 @@ def _train_save_meta_user_opts(opts: dict) -> dict:
                 seen.append(s)
         clean[k] = seen[:40]
     raw["meta_opts"] = clean
+    req = opts.get("req")
+    if isinstance(req, dict):
+        raw["meta_req"] = {k: bool(req.get(k, True)) for k in TRAIN_META_KEYS}
     _write_train_raw(raw)
     return clean
 
@@ -3007,6 +3023,7 @@ class Handler(BaseHTTPRequestHandler):
             "config": _load_settings().get("train_config") or {},
             "meta_options": _train_meta_options(raw),
             "meta_opts": _train_meta_user_opts(raw),
+            "meta_req": _train_meta_req(raw),
         })
 
     def _train_config_save(self, body: dict):
@@ -3048,11 +3065,14 @@ class Handler(BaseHTTPRequestHandler):
         return self._json({"ok": True, "config": clean})
 
     def _train_meta_opts_get(self):
-        return self._json({"meta_opts": _train_meta_user_opts(_read_train_raw())})
+        raw = _read_train_raw()
+        return self._json({"meta_opts": _train_meta_user_opts(raw),
+                           "meta_req": _train_meta_req(raw)})
 
     def _train_meta_opts_save(self, body: dict):
         opts = _train_save_meta_user_opts(body or {})
-        return self._json({"ok": True, "meta_opts": opts})
+        return self._json({"ok": True, "meta_opts": opts,
+                           "meta_req": _train_meta_req(_read_train_raw())})
 
     def _train_round_detail(self, q: dict):
         rid = (q.get("id") or [""])[0].strip()

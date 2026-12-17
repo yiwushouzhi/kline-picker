@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261215b">
+<link rel="stylesheet" href="/static/style.css?v=20261217a">
 </head>
 <body class="theme-dark density-normal">
 
@@ -530,21 +530,21 @@
   </div>
   <div class="train-bar meta-bar hidden" id="buyMetaBar">
     <div class="meta-rows">
-      <div class="meta-row">
+      <div class="meta-row" id="metaRowType">
         <span class="meta-name">信号K</span>
         <div class="meta-input">
           <select id="metaType" class="meta-select" aria-label="信号K"></select>
           <span class="meta-caret">▾</span>
         </div>
       </div>
-      <div class="meta-row">
+      <div class="meta-row" id="metaRowTrend">
         <span class="meta-name">走势类型</span>
         <div class="meta-input">
           <select id="metaTrend" class="meta-select" aria-label="走势类型"></select>
           <span class="meta-caret">▾</span>
         </div>
       </div>
-      <div class="meta-row">
+      <div class="meta-row" id="metaRowRisk">
         <span class="meta-name">风险</span>
         <div class="meta-input">
           <select id="metaRisk" class="meta-select" aria-label="风险"></select>
@@ -552,19 +552,19 @@
         </div>
       </div>
       <div class="meta-row">
-        <span class="meta-name">盈亏比</span>
-        <div class="meta-input">
+        <span class="meta-name" id="metaRRLabel">盈亏比</span>
+        <div class="meta-input" id="metaRREdit">
           <input id="metaRR" inputmode="decimal" autocomplete="off" placeholder="如 3">
           <span class="meta-caret">▾</span>
           <select id="metaRRPick" class="meta-pick" data-for="metaRR" aria-label="盈亏比历史候选"></select>
         </div>
-        <span class="meta-name">胜率</span>
-        <div class="meta-input">
+        <span class="meta-name" id="metaWRLabel">胜率</span>
+        <div class="meta-input" id="metaWREdit">
           <input id="metaWR" inputmode="decimal" autocomplete="off" placeholder="如 60">
           <span class="meta-caret">▾</span>
           <select id="metaWRPick" class="meta-pick" data-for="metaWR" aria-label="胜率历史候选"></select>
         </div>
-        <span class="meta-unit">%</span>
+        <span class="meta-unit" id="metaWRUnit">%</span>
       </div>
     </div>
     <div class="meta-actions">
@@ -650,13 +650,20 @@
 
 <div id="metaOptsModal" class="modal hidden">
   <div class="modal-card">
-    <h3>建仓候选设置</h3>
-    <p class="muted small">每行一个候选项，空行忽略；未填写的类别用默认候选。</p>
-    <label class="meta-opt-label">信号K</label>
+    <h3>建仓设置</h3>
+    <p class="muted small">取消勾选「必填」的项，训练时不会出现在建仓记录里。候选项每行一个，空行忽略；未填写的类别用默认候选。</p>
+    <div class="meta-req-grid">
+      <label><input type="checkbox" id="metaReqType" checked> 信号K</label>
+      <label><input type="checkbox" id="metaReqTrend" checked> 走势类型</label>
+      <label><input type="checkbox" id="metaReqRisk" checked> 风险</label>
+      <label><input type="checkbox" id="metaReqRR" checked> 盈亏比</label>
+      <label><input type="checkbox" id="metaReqWR" checked> 胜率</label>
+    </div>
+    <label class="meta-opt-label">信号K候选</label>
     <textarea id="metaOptType" rows="4" placeholder="每行一个，例如 突破"></textarea>
-    <label class="meta-opt-label">走势类型</label>
+    <label class="meta-opt-label">走势类型候选</label>
     <textarea id="metaOptTrend" rows="4" placeholder="每行一个，例如 上升趋势"></textarea>
-    <label class="meta-opt-label">风险</label>
+    <label class="meta-opt-label">风险候选</label>
     <textarea id="metaOptRisk" rows="4" placeholder="每行一个，例如 跌破前低"></textarea>
     <div class="modal-actions">
       <button id="metaOptsCancel" class="link">取消</button>
@@ -681,6 +688,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261215b"></script>
-<script src="/static/app.js?v=20261215c"></script>
+<script src="/static/app.js?v=20261217a"></script>
 </body>
 </html>
