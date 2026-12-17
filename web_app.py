@@ -616,14 +616,20 @@ def _train_account_curve(raw: dict) -> dict:
     """全部训练按时间顺序累计的账户总资金曲线（每笔交易一个点）。"""
     sessions = sorted(raw.get("sessions") or [],
                       key=lambda s: s.get("created") or 0)
+    # 重置资金后曲线从新本金重新开始，只统计重置之后的局
+    cut = float(raw.get("curve_start") or 0)
+    if cut:
+        sessions = [s for s in sessions
+                    if float(s.get("created") or 0) >= cut]
+    cap = float(raw.get("capital") or TRAIN_BASE_DEFAULT)
     if not sessions:
-        return {"base": float(raw.get("capital") or TRAIN_BASE_DEFAULT),
-                "values": [], "dates": [], "trades": 0}
-    cap = float(sessions[0].get("base") or TRAIN_BASE_DEFAULT)
-    base = cap
-    values = [round(cap, 2)]
+        return {"base": round(cap, 2), "values": [], "dates": [],
+                "trades": 0, "sessions": 0}
+    base = float(sessions[0].get("base") or cap)
+    values = [round(base, 2)]
     labels = ["起点"]
     n_trades = 0
+    cap = base
     for s in sessions:
         # 以每局实际本金为准（重置资金后自动接上）
         sb = float(s.get("base") or cap)
@@ -644,7 +650,7 @@ def _train_account_curve(raw: dict) -> dict:
             labels.append(_train_curve_label(r))
             n_trades += 1
     return {"base": round(base, 2), "dates": labels, "values": values,
-            "trades": n_trades}
+            "trades": n_trades, "sessions": len(sessions)}
 
 
 def _train_meta_options(raw: dict, limit: int = 8) -> dict:
@@ -3164,7 +3170,8 @@ class Handler(BaseHTTPRequestHandler):
             return self._json({"id": "account", "status": "account",
                                "start_date": "", "base": curve["base"],
                                "dates": curve["dates"], "values": curve["values"],
-                               "trades": curve.get("trades", 0)})
+                               "trades": curve.get("trades", 0),
+                               "sessions": curve.get("sessions", 0)})
         for s in raw.get("sessions") or []:
             if s.get("id") == sid:
                 curve = _train_equity_curve(s)
@@ -3490,6 +3497,8 @@ class Handler(BaseHTTPRequestHandler):
         with _train_lock:
             raw = _read_train_raw()
             raw["capital"] = base
+            # 资金曲线同步重置：只统计这之后的训练
+            raw["curve_start"] = time.time()
             _write_train_raw(raw)
             _flush_train_raw()
         return self._json({"ok": True, "capital": base})

@@ -1990,12 +1990,15 @@
 
   async function resetTrainCapital() {
     const base = Math.max(1000, Number($("trainBase").value) || 100000);
-    if (!confirm(`把账户总资金重置为 ${trainFmtCapital(base)}？\n历史记录保留，下一局从该本金开始。`)) return;
+    if (!confirm(`把账户总资金重置为 ${trainFmtCapital(base)}？\n历史记录保留，资金曲线从这次重置重新开始。`)) return;
     try {
       const r = await api("/api/train/reset", { method: "POST", body: JSON.stringify({ base }) });
       S.train.capital = r.capital;
+      S.train.curve = null;
+      S.train.curveSel = "account";
       renderTrainAccount();
-      toast("已重置，下一局从 " + trainFmtCapital(r.capital) + " 开始");
+      await loadTrainCurve();
+      toast("已重置，资金曲线和下一局本金都从 " + trainFmtCapital(r.capital) + " 开始");
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "重置失败");
     }
@@ -2049,8 +2052,9 @@
       if (S.train.curveSel !== r.id) return;
       const n = r.trades != null ? r.trades : Math.max(0, (r.values || []).length - 1);
       if (r.id === "account") {
+        const nSess = r.sessions != null ? r.sessions : sessions.length;
         $("curveMode").textContent =
-          `全部 ${sessions.length} 局 · 共 ${n} 笔交易，按训练顺序累计`;
+          `全部 ${nSess} 局 · 共 ${n} 笔交易，按训练顺序累计`;
       } else {
         $("curveMode").textContent = r.status === "active"
           ? `本局 ${n} 笔交易（进行中，含浮动盈亏）` : `本局 ${n} 笔交易`;

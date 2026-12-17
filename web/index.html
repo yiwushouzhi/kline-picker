@@ -227,7 +227,7 @@
           </div>
           <div class="hint">起点前K线：起点之前展示多少根历史K线，用于看趋势，不参与盈亏。训练K线：起点之后最多走多少根，走完即揭晓。</div>
           <div class="field-row"><label>重置本金</label><input id="trainBase" type="number" min="1000" step="1000" value="100000"></div>
-          <div class="hint">每局自动结转：新一局的本金 = 上一局结束时的总资金。点"重置资金"才会用这里的本金重新开始。</div>
+          <div class="hint">每局自动结转：新一局的本金 = 上一局结束时的总资金。点"重置资金"才会用这里的本金重新开始，资金曲线也从这次重置重新累计。</div>
         </div>
       </div>
       <button id="btnTrainStart" class="primary wide">开始训练</button>
@@ -688,6 +688,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261215b"></script>
-<script src="/static/app.js?v=20261217b"></script>
+<script src="/static/app.js?v=20261217c"></script>
 </body>
 </html>
