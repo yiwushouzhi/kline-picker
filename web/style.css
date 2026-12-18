@@ -491,10 +491,13 @@ textarea {
   display: flex;
   align-items: stretch;
   justify-content: space-between;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 4px 8px 6px;
 }
+.train-bar-left { flex: 1 1 auto; flex-wrap: wrap; min-width: 0; }
 .train-bar-left, .train-bar-right { display: flex; gap: 6px; }
+.train-bar-right { flex: none; margin-left: auto; }
 .level-bar { align-items: center; }
 .level-rows { display: flex; flex-direction: column; gap: 6px; flex: 1; }
 .level-row { display: flex; align-items: center; gap: 6px; }
@@ -529,6 +532,14 @@ textarea {
 .train-bar button:active { background: var(--panel-2); }
 .train-bar button.primary:active { opacity: .85; }
 .train-bar button:disabled { opacity: .35; }
+
+/* 窄屏：按钮间距收紧，避免「下一日」被挤出屏幕 */
+@media (max-width: 430px) {
+  .train-bar { gap: 4px; padding: 4px 6px 6px; }
+  .train-bar-left, .train-bar-right { gap: 4px; }
+  .train-bar button { padding: 8px 10px; font-size: 13px; }
+  .train-bar .link { padding: 6px 2px; font-size: 12.5px; }
+}
 .level-hint { font-size: 11.5px; color: var(--muted); }
 
 /* 条件单面板 */
