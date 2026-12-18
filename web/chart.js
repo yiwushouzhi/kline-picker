@@ -179,8 +179,8 @@
       if (which === "take") {
         lv.take = Math.max(buy > 0 ? buy * 1.005 : 0.01, price);
       } else {
-        lv.stop = Math.min(buy > 0 ? buy * 0.995 : price, price);
-        lv.stop = Math.max(0.01, lv.stop);
+        // 止损可以拖到买入价上方（保本/移动止损），只要还高于 0
+        lv.stop = Math.max(0.01, price);
       }
       this.draw();
       if (lv.onChange) lv.onChange(lv);

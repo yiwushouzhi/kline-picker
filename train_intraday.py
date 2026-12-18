@@ -1017,6 +1017,7 @@ class IntradayTrainDialog(QDialog):
         bar = self.bars[self.reveal]
         if bar["day"] != prev_day:
             self._status(f"进入 {bar['day']}，持仓可卖（T+1）")
+            self._fill_sell_at_open(bar)
         self._check_orders(bar)
         self._persist()
         self._render_chart()
@@ -1131,7 +1132,9 @@ class IntradayTrainDialog(QDialog):
                 self._execute_sell(price, "now")
                 return
             val, ok = QInputDialog.getDouble(
-                self, "挂单卖出", f"卖出价（现价 {price:.2f}）：",
+                self, "挂单卖出",
+                f"卖出价（现价 {price:.2f}）：\n"
+                "当天没成交的话，下一交易日开盘按开盘价卖出",
                 round(price * 1.01, 2), 0.01, 1e6, 2)
             if not ok:
                 return
@@ -1172,6 +1175,19 @@ class IntradayTrainDialog(QDialog):
         elif bar["l"] <= price:
             return min(bar["o"], price)
         return None
+
+    def _fill_sell_at_open(self, bar: dict):
+        """挂单卖出当天没成交：下一交易日开盘按开盘价卖出。"""
+        if self.session is None or self.session.get("status") == "ended":
+            return
+        if not any(o.get("action") == "sell"
+                   for o in (self.session.get("orders") or [])):
+            return
+        figs = self._figures()
+        # T+1：买入当天不能卖，跨到买入日之后才处理
+        if not figs["holding"] or bar["day"] <= (figs.get("buy_day") or ""):
+            return
+        self._execute_sell(float(bar["o"]), "next_open")
 
     def _check_orders(self, bar: dict):
         if self.session is None:
@@ -1243,8 +1259,8 @@ class IntradayTrainDialog(QDialog):
         self._render_chart()
         self._update_hud()
         self._update_actions()
-        self._status(f"{'挂单成交' if auto != 'now' else '卖出'} {qty} 股 "
-                     f"@{price:.2f}，本笔盈亏 {_fmt_money(pnl)}")
+        label = {"now": "卖出", "next_open": "次日开盘卖出"}.get(auto, "挂单成交")
+        self._status(f"{label} {qty} 股 @{price:.2f}，本笔盈亏 {_fmt_money(pnl)}")
 
     def _drop_order(self):
         if self.session is None:

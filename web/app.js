@@ -77,8 +77,9 @@
       levelEditing: false,
       levelMode: null,
       pendingTrade: null,
-      order: null,          // 当前挂着的条件单 {type, price}
+      order: null,          // 当前挂着的条件单 {action, type, price}
       orderEditing: false,
+      orderAction: "buy",   // buy 空仓挂买入单 / sell 持仓挂卖出单
       orderType: "breakout",
       orderPrice: 0,
       metaEdit: false,      // 建仓记录表单是否打开
@@ -1789,7 +1790,8 @@
 
   function orderText(order) {
     if (!order) return "";
-    return `条件单 ${order.type === "breakout" ? "突破" : "回调"} ` +
+    const side = order.action === "sell" ? "卖出" : "买入";
+    return `${side}条件单 ${order.type === "breakout" ? "突破" : "回调"} ` +
       `${(+order.price).toFixed(2)}`;
   }
   // 建仓记录（信号K/走势类型/风险/盈亏比/胜率）拼成一行
@@ -1872,7 +1874,9 @@
     S.train.order = (S.train.session && S.train.session.order) || null;
     const ordBtn = $("btnOrder");
     if (ordBtn) {
-      ordBtn.classList.toggle("hidden", s.holding);
+      // 空仓挂买入条件单，持仓（T+1 之后）挂卖出条件单
+      ordBtn.classList.toggle("hidden", s.holding && buyToday);
+      ordBtn.textContent = s.holding ? "卖出挂单" : "条件单";
       ordBtn.disabled = !!(S.train.levelEditing || S.train.orderEditing || S.train.metaEdit);
     }
     syncOrderLine();
@@ -2321,7 +2325,9 @@
       updateRevealInfo();
       await loadTrainHistory();
       vib([30, 40, 30]);
-      toast(`${ex.kind === "take" ? "触及止盈" : "触及止损"} ${ex.price}，已自动卖出`);
+      const why = ex.kind === "take" ? "触及止盈"
+        : ex.kind === "stop" ? "触及止损" : "卖出单成交";
+      toast(`${why} ${ex.price}，已自动卖出`);
     } else if (r && r.bought) {
       // 条件单触发：自动建仓，停在成交当日等用户设止盈止损
       const b = r.bought;
@@ -2464,6 +2470,9 @@
       } else {
         if (S.chart && S.chart.setLevels) S.chart.setLevels(null);
         closeLevelEdit();
+        if (S.train.session) S.train.session.order = null;
+        syncOrderLine();
+        trainRecomputeLive();
         toast(`已平仓 @ ${st.date}`);
       }
     } catch (e) {
@@ -2566,16 +2575,20 @@
 
   function openOrderEdit() {
     if (!S.train.active || !S.train.session) return;
-    if (S.train.holding) { toast("持仓中不能挂条件单"); return; }
     const last = trainLastClose();
     if (!last) { toast("暂无可用价格"); return; }
     const cur = S.train.session.order;
+    // 空仓挂买入单，持仓挂卖出单；卖出单当天没成交，次日开盘按开盘价卖
+    S.train.orderAction = S.train.holding ? "sell" : "buy";
     S.train.orderType = cur ? cur.type : "breakout";
     S.train.orderPrice = cur ? +cur.price
       : +(last * (S.train.orderType === "breakout" ? 1.02 : 0.98)).toFixed(2);
     S.train.orderEditing = true;
-    document.querySelectorAll("#orderType button").forEach((b) =>
-      b.classList.toggle("on", b.dataset.type === S.train.orderType));
+    document.querySelectorAll("#orderType button").forEach((b) => {
+      b.classList.toggle("on", b.dataset.type === S.train.orderType);
+      b.textContent = (b.dataset.type === "breakout" ? "突破" : "回调")
+        + (S.train.orderAction === "sell" ? "卖出" : "买入");
+    });
     $("ordDrop").classList.toggle("hidden", !cur);
     $("orderBar").classList.remove("hidden");
     updateOrderVal();
@@ -2587,8 +2600,7 @@
     if (!S.train.orderEditing) return;
     S.train.orderType = type;
     document.querySelectorAll("#orderType button").forEach((b) =>
-      b.classList.toggle("on", b.dataset.type === type));
-    // 换方向时把触发价挪到现价的另一侧，避免一挂就成交或价格越界
+      b.classList.toggle("on", b.dataset.type === type));    // 换方向时把触发价挪到现价的另一侧，避免一挂就成交或价格越界
     const last = trainLastClose() || 0;
     if (last) {
       if (type === "breakout" && S.train.orderPrice <= last) {
@@ -2633,9 +2645,10 @@
     updateRevealInfo();
   }
 
-  // 条件单挂单前也要先填建仓记录，挂单成功后等触发，成交即要求设止盈止损
+  // 条件单挂单前也要先填建仓记录；卖出单直接提交
   function confirmOrder() {
     if (!S.train.session || !S.train.orderEditing) return;
+    if (S.train.orderAction === "sell") { doPlaceOrder(null); return; }
     openBuyMeta("order");
   }
 
@@ -2647,6 +2660,7 @@
         method: "POST",
         body: JSON.stringify({
           session_id: S.train.session.id,
+          action: S.train.orderAction === "sell" ? "sell" : "buy",
           type: S.train.orderType,
           price: +(+S.train.orderPrice).toFixed(2),
           meta: meta || null,
@@ -2702,7 +2716,8 @@
       if (!trail) next = Math.max(+(buy * 1.005).toFixed(2), next);
       lv.take = next;
     } else {
-      if (!trail) next = Math.min(+(buy * 0.995).toFixed(2), Math.max(0.01, next));
+      // 止损不限制在买入价下方：保本、移动止损都可以拉到买价上方
+      if (!trail) next = Math.max(0.01, next);
       lv.stop = next;
     }
     S.chart.setLevels(lv);
@@ -2741,7 +2756,6 @@
       if (tr.stop_loss != null && stop < +tr.stop_loss) { toast("止损位只能上移，不能下移"); return; }
     } else {
       if (!(take > price)) { toast("止盈线必须在买入价上方"); return; }
-      if (!(stop < price)) { toast("止损线必须在买入价下方"); return; }
     }
     if (stop >= take) { toast("止损价必须低于止盈价"); return; }
     $("levelConfirm").disabled = true;

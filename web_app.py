@@ -393,15 +393,17 @@ DEFAULT_RULES = """一、资金与仓位
 二、止盈止损
 4. 买入后必须先设好止盈止损，才能进入下一日。
 5. 已确认的止盈止损只能上移，不能下移。
-6. 盘中触及自动成交，跳空按开盘价成交；同一根K线同时触及，止损优先。
+6. 止损可以设在买入价上方（保本止损）或下方，只要低于止盈价。
+7. 盘中触及自动成交，跳空按开盘价成交；同一根K线同时触及，止损优先。
 
 三、条件单
-7. 条件单分突破、回调两类，触发后自动成交。
-8. 条件单成交后要立刻设置止盈止损。
+8. 条件单分突破、回调两类，触发后自动成交；空仓挂买入单，持仓挂卖出单。
+9. 卖出单当天没成交，下一交易日开盘按开盘价卖出。
+10. 买入条件单成交后要立刻设置止盈止损。
 
 四、复盘
-9. 每一笔建仓都记为训练历史，可回放并写复盘笔记。
-10. 资金跨局结转，新一局本金为上一局结算后的总资金。"""
+11. 每一笔建仓都记为训练历史，可回放并写复盘笔记。
+12. 资金跨局结转，新一局本金为上一局结算后的总资金。"""
 
 _rules_lock = threading.Lock()
 
@@ -770,7 +772,7 @@ def _train_auto_buy(session: dict, old_idx: int, new_idx: int):
     跳空时以开盘价成交（更真实）。成交后停在触发当日，等待设置止盈止损。
     """
     order = session.get("order")
-    if not isinstance(order, dict):
+    if not isinstance(order, dict) or order.get("action") == "sell":
         return None
     kind = order.get("type")
     try:
@@ -860,9 +862,73 @@ def _train_auto_execute(session: dict, old_idx: int, new_idx: int):
                 "ts": time.time(),
                 "auto": kind,
             })
+            # 已按止盈止损平仓，挂着的卖出单同时作废
+            if (session.get("order") or {}).get("action") == "sell":
+                session.pop("order", None)
             chart["reveal_end"] = i
             return {"kind": kind, "date": dates[i],
                     "price": round(price, 3), "trade_id": trade["id"]}
+    return None
+
+
+def _train_auto_sell(session: dict, old_idx: int, new_idx: int):
+    """卖出条件单：当天按触发价成交；当天没成交，下一交易日开盘按开盘价卖出。
+
+    挂单日之后的第一个交易日按触发价（突破 / 回调）判断，仍未成交就再往后
+    一天开盘直接卖，避免挂单价永远等不到。
+    """
+    order = session.get("order")
+    if not isinstance(order, dict) or order.get("action") != "sell":
+        return None
+    open_p = _train_stats(session).get("open_position")
+    if not open_p:
+        return None
+    chart = session.get("chart") or {}
+    dates = chart.get("dates") or []
+    try:
+        trig = float(order.get("price") or 0)
+    except (TypeError, ValueError):
+        return None
+    if trig <= 0:
+        return None
+    try:
+        op_idx = dates.index(open_p.get("date"))
+    except ValueError:
+        op_idx = -1
+    try:
+        order_idx = dates.index(order.get("date"))
+    except ValueError:
+        order_idx = old_idx
+    first_idx = order_idx + 1        # 挂单后的第一个交易日
+    # T+1：买入当天不能卖，跳过买入K线及之前
+    for i in range(max(old_idx + 1, op_idx + 1), new_idx + 1):
+        if i >= len(dates):
+            break
+        o = chart["open"][i]
+        h = chart["high"][i]
+        lo = chart["low"][i]
+        if o is None or h is None or lo is None:
+            continue
+        price = None
+        if i <= first_idx:
+            if order.get("type") == "breakout" and float(h) >= trig:
+                price = max(float(o), trig)
+            elif order.get("type") == "pullback" and float(lo) <= trig:
+                price = min(float(o), trig)
+        if price is None and i > first_idx:
+            price = float(o)         # 挂单当天没成交：次日开盘按开盘价卖
+        if price is None:
+            continue
+        n = len([t for t in session.get("trades") or []
+                 if t.get("action") == "sell"]) + 1
+        sid = session.get("id") or ""
+        session.setdefault("trades", []).append({
+            "id": f"{sid}-SELL{n:02d}", "action": "sell", "date": dates[i],
+            "price": round(price, 3), "ts": time.time(), "auto": "order"})
+        session.pop("order", None)
+        chart["reveal_end"] = i
+        return {"kind": "order_sell", "date": dates[i],
+                "price": round(price, 3)}
     return None
 
 
@@ -3307,7 +3373,10 @@ class Handler(BaseHTTPRequestHandler):
             trades.append(trade)
             session["trades"] = trades
             if action == "buy":
-                # 手动建仓后，挂着的条件单作废
+                # 手动建仓后，挂着的买入条件单作废
+                session.pop("order", None)
+            elif (session.get("order") or {}).get("action") == "sell":
+                # 手动卖出后，挂着的卖出单也作废
                 session.pop("order", None)
             _write_train_raw(raw)
             return self._json(_train_session_public(session, include_chart=False))
@@ -3336,7 +3405,9 @@ class Handler(BaseHTTPRequestHandler):
                         if new > cur:
                             chart["reveal_end"] = new
                             if s.get("status") != "ended":
-                                executed = _train_auto_execute(s, cur, new)
+                                executed = _train_auto_sell(s, cur, new)
+                                if not executed:
+                                    executed = _train_auto_execute(s, cur, new)
                                 if not executed:
                                     bought = _train_auto_buy(s, cur, new)
                             _write_train_raw(raw)
@@ -3349,7 +3420,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._err(404, "训练记录不存在")
 
     def _train_levels(self, body: dict):
-        """建仓后设置止盈止损：必须止损 < 买入价 < 止盈。"""
+        """建仓后设置止盈止损：止损可设在买入价上方（保本/移动止损），但必须低于止盈。"""
         sid = str(body.get("session_id") or "").strip()
         tid = str(body.get("trade_id") or "").strip()
         try:
@@ -3384,11 +3455,9 @@ class Handler(BaseHTTPRequestHandler):
             old_take = trade.get("take_profit")
             old_stop = trade.get("stop_loss")
             if old_take is None and old_stop is None:
-                # 首次设置：止损 < 买入价 < 止盈
+                # 首次设置：止盈要在买入价上方；止损上下都行，只要求低于止盈
                 if take <= price:
                     return self._err(400, "止盈价必须高于买入价")
-                if stop >= price:
-                    return self._err(400, "止损价必须低于买入价")
             else:
                 # 之后随走势调整：两个价位都只能上移，不能下移
                 if old_take is not None and take < float(old_take) - 1e-9:
@@ -3405,7 +3474,7 @@ class Handler(BaseHTTPRequestHandler):
                                "stop_loss": trade["stop_loss"]})
 
     def _train_order(self, body: dict):
-        """条件单：预设触发价，之后每走一日由服务端逐根检查自动买入。"""
+        """条件单：买入单触发后自动建仓；卖出单当天没成交则次日开盘卖出。"""
         sid = str(body.get("session_id") or "").strip()
         if not sid:
             return self._err(400, "缺少会话ID")
@@ -3425,8 +3494,15 @@ class Handler(BaseHTTPRequestHandler):
                 _write_train_raw(raw)
                 return self._json({"ok": True, "order": None})
             chart = session.get("chart") or {}
-            if _train_stats(session).get("holding"):
-                return self._err(400, "持仓中，不能设置条件单")
+            action = str(body.get("action") or "buy").strip().lower()
+            if action not in ("buy", "sell"):
+                return self._err(400, "条件单方向错误")
+            stat = _train_stats(session)
+            holding = bool(stat.get("holding"))
+            if action == "buy" and holding:
+                return self._err(400, "持仓中，不能设置买入条件单")
+            if action == "sell" and not holding:
+                return self._err(400, "空仓，不能设置卖出条件单")
             kind = str(body.get("type") or "breakout").strip().lower()
             if kind not in ("breakout", "pullback"):
                 return self._err(400, "条件单类型错误")
@@ -3451,16 +3527,25 @@ class Handler(BaseHTTPRequestHandler):
             if 0 <= idx < len(close) and close[idx] is not None:
                 last = float(close[idx])
             ref_day = dates[idx] if 0 <= idx < len(dates) else ""
+            if action == "sell":
+                op = stat.get("open_position") or {}
+                # T+1：买入当天不能卖，挂单也要等下一日
+                if ref_day and op.get("date") and ref_day <= op["date"]:
+                    return self._err(400, "买入当天不能卖出，请下一日再挂")
             if last:
                 tip = f"{last}（{ref_day} 收盘）" if ref_day else str(last)
+                side = "卖出" if action == "sell" else "买入"
                 if kind == "breakout" and price <= last + 1e-9:
-                    return self._err(400, f"突破买入价需高于当前价 {tip}")
+                    return self._err(400, f"突破{side}价需高于当前价 {tip}")
                 if kind == "pullback" and price >= last - 1e-9:
-                    return self._err(400, f"回调买入价需低于当前价 {tip}")
-            order = {"type": kind, "price": round(price, 3), "ts": time.time()}
-            meta = _train_meta(body.get("meta"))
-            if meta:
-                order["meta"] = meta
+                    return self._err(400, f"回调{side}价需低于当前价 {tip}")
+            order = {"action": action, "type": kind,
+                     "price": round(price, 3), "date": ref_day,
+                     "ts": time.time()}
+            if action == "buy":
+                meta = _train_meta(body.get("meta"))
+                if meta:
+                    order["meta"] = meta
             session["order"] = order
             _write_train_raw(raw)
             return self._json({"ok": True, "order": session["order"]})
