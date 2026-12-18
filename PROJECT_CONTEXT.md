@@ -29,6 +29,7 @@ A 股 K 线形态选股器，Python + PySide6 桌面程序，最终打包为 Win
 | `installer_app.py` | 安装程序界面与注册表卸载项 |
 | `train_dialog.py` | 电脑端训练的数据层（train_sessions.json 读写、建仓设置、账户曲线）与旧版双盲训练窗口 |
 | `train_intraday.py` | 电脑端「五分钟训练」窗口：选股→开盘→买卖→结算（手机端不受影响） |
+| `train_lite.py` | 电脑端简化版入口：只打开五分钟训练窗口，完整版 main.py 保留 |
 | `web_app.py` | 手机版服务端：复用 data/dsl，提供登录、筛选、K线、收藏 HTTP 接口 |
 | `web/` | 手机版前端（移动优先，原生 JS + canvas 自绘 K 线） |
 | `Dockerfile` / `docker-compose.yml` | 手机版公网部署 |
@@ -37,7 +38,8 @@ A 股 K 线形态选股器，Python + PySide6 桌面程序，最终打包为 Win
 
 ```bash
 pip install -r requirements.txt
-python main.py                 # 本地运行
+python main.py                 # 本地运行（完整版）
+python train_lite.py           # 简化版：只有训练模式
 python build_installer.py      # 生成 dist/KLinePicker_Setup_vX.Y.Z.exe
 ```
 
