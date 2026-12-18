@@ -74,6 +74,7 @@
       rounds: [],
       ending: false,
       needLevels: false,
+      busy: false,          // 「下一日」请求进行中，忽略连点
       levelEditing: false,
       levelMode: null,
       pendingTrade: null,
@@ -2305,14 +2306,30 @@
   async function trainNext() {
     vib(18, $("trainNext"));
     if (!S.train.active || !S.chart) return;
+    // 上一次推进还在同步时忽略连点，否则会连跳多根K线才弹止盈止损
+    if (S.train.busy) return;
     if (S.train.needLevels) { toast("请先设置止盈止损"); return; }
     if (S.train.levelEditing) { toast("请先确认或取消止盈止损调整"); return; }
     if (S.train.metaEdit) { toast("请先选择信号K等信息"); return; }
     if (S.train.orderEditing) cancelOrderEdit();
+    const prevReveal = S.chart.state().revealEnd;
+    S.train.busy = true;
     S.chart.nextDay();
     updateRevealInfo();
     // 同步揭示进度；若盘中触及止盈/止损，服务端会自动成交
     const r = await syncTrainReveal();
+    if (r && r.need_levels) {
+      // 服务端拦住：持仓还没设止盈止损，把本地刚推进的那根收回去
+      if (r.session) S.train.session = r.session;
+      if (S.chart.setReveal) S.chart.setReveal(prevReveal);
+      S.train.needLevels = true;
+      updateRevealInfo();
+      const buys = (S.train.session.trades || []).filter((t) => t.action === "buy");
+      if (buys.length) startLevelEdit(buys[buys.length - 1]);
+      S.train.busy = false;
+      toast("请先设置止盈止损");
+      return;
+    }
     if (r && r.executed) {
       const ex = r.executed;
       if (r.session) S.train.session = r.session;
@@ -2345,6 +2362,7 @@
       if (buys.length) startLevelEdit(buys[buys.length - 1]);
     }
     const st = S.chart.state();
+    S.train.busy = false;
     // 走到最后一根即本局结束，弹窗让用户选择复盘/结束/下一局
     if (st && st.revealEnd >= st.last) trainEnd();
   }

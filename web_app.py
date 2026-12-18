@@ -871,6 +871,15 @@ def _train_auto_execute(session: dict, old_idx: int, new_idx: int):
     return None
 
 
+def _train_trade_missing_levels(session: dict, trade_id) -> bool:
+    """持仓还没设止盈止损时返回 True，用于拦住继续揭示。"""
+    for t in session.get("trades") or []:
+        if t.get("id") == trade_id:
+            return (t.get("take_profit") is None
+                    or t.get("stop_loss") is None)
+    return False
+
+
 def _train_auto_sell(session: dict, old_idx: int, new_idx: int):
     """卖出条件单：当天按触发价成交；当天没成交，下一交易日开盘按开盘价卖出。
 
@@ -3403,6 +3412,14 @@ class Handler(BaseHTTPRequestHandler):
                         # 揭示没推进就不写盘：前端关闭页面、重复上报等场景会
                         # 大量发送相同 reveal_end，照写会白白阻塞请求
                         if new > cur:
+                            # 持仓还没设止盈止损：不许继续揭示，避免连点跳过设置
+                            op = _train_stats(s).get("open_position")
+                            if op and _train_trade_missing_levels(s, op.get("id")):
+                                return self._json({
+                                    "ok": True, "executed": None, "bought": None,
+                                    "need_levels": True,
+                                    "session": _train_session_public(
+                                        s, include_chart=False)["session"]})
                             chart["reveal_end"] = new
                             if s.get("status") != "ended":
                                 executed = _train_auto_sell(s, cur, new)
