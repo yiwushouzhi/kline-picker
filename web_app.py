@@ -480,6 +480,21 @@ def _flush_train_raw():
     _train_writer.flush()
 
 
+# 揭示进度写盘节流：历史文件已有 9MB 时，一次 json.dumps 要 0.5 秒 CPU，
+# 每点一次「下一日」都重写整份文件会拖慢整个服务，所以普通推进最多 5 秒写一次，
+# 有成交 / 买卖 / 设置止盈止损等关键节点仍然立即写。
+REVEAL_WRITE_GAP = 5.0
+_reveal_wrote_at = [0.0]
+
+
+def _write_train_progress(d: dict, force: bool = False) -> None:
+    now = time.time()
+    if not force and now - _reveal_wrote_at[0] < REVEAL_WRITE_GAP:
+        return
+    _reveal_wrote_at[0] = now
+    _write_train_raw(d)
+
+
 def _train_new_id(raw: dict) -> str:
     raw["seq"] = int(raw.get("seq") or 0) + 1
     return f"T{raw['seq']:06d}"
@@ -3427,7 +3442,9 @@ class Handler(BaseHTTPRequestHandler):
                                     executed = _train_auto_execute(s, cur, new)
                                 if not executed:
                                     bought = _train_auto_buy(s, cur, new)
-                            _write_train_raw(raw)
+                            # 成交/买入这类关键节点立即落盘，普通推进节流
+                            _write_train_progress(
+                                raw, force=bool(executed or bought))
                         out = {"ok": True, "executed": executed, "bought": bought}
                         if executed or bought:
                             out["session"] = _train_session_public(
