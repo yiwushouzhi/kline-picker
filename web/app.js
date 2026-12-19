@@ -48,7 +48,7 @@
     boardsLoaded: false,
     lastFolder: "",
     modalResolve: null,
-    rules: { content: "", loaded: false, editing: false },
+    rules: { content: "", loaded: false, editing: false, pendingStart: false },
     toastTimer: null,
     stats: { job: null, polling: null, sources: [], samples: [] },
     dateSeq: 0,
@@ -164,7 +164,8 @@
       }, { allow401: true });
       $("pwdInput").value = "";
       await loadMeta();
-      await openRules();
+      // 登录后不再强制弹规则，改为点「开始训练」时再显示
+      showApp();
     } catch (e) {
       if (!(e instanceof AuthError)) $("loginMsg").textContent = e.message;
     } finally {
@@ -2175,6 +2176,12 @@
       `<div class="ts-cell"><b>${r.trades != null ? r.trades : Math.max(0, vals.length - 1)}</b><span>交易笔数</span></div>`;
   }
 
+  // 点「开始训练」先显示训练规则，点「已阅读」后真正开始
+  function requestStartTraining() {
+    S.rules.pendingStart = true;
+    openRules();
+  }
+
   async function startTraining() {
     const dateStart = $("trainDateStart").value.trim();
     const dateEnd = $("trainDateEnd").value.trim();
@@ -4129,6 +4136,10 @@
     if (!S.rules.loaded) return;
     $("rulesView").classList.add("hidden");
     if ($("appView").classList.contains("hidden")) showApp();
+    if (S.rules.pendingStart) {
+      S.rules.pendingStart = false;
+      startTraining();
+    }
   }
 
   // ---------------- 绑定 ----------------
@@ -4146,7 +4157,11 @@
       try { await api("/api/logout", { method: "POST", body: "{}" }); } catch (e) { /* 忽略 */ }
       location.reload();
     });
-    $("btnRulesOpen").addEventListener("click", () => openRules());
+    $("btnRulesOpen").addEventListener("click", () => {
+      // 从设置等处打开只是查看规则，不触发开始训练
+      S.rules.pendingStart = false;
+      openRules();
+    });
     $("btnRulesEdit").addEventListener("click", startEditRules);
     $("btnRulesSave").addEventListener("click", saveRules);
     $("btnRulesCancel").addEventListener("click", cancelEditRules);
@@ -4190,7 +4205,7 @@
       el.addEventListener("click", () => openDatePicker(el));
       el.addEventListener("focus", () => openDatePicker(el));
     });
-    $("btnTrainStart").addEventListener("click", startTraining);
+    $("btnTrainStart").addEventListener("click", requestStartTraining);
     $("btnTrainCfgSave").addEventListener("click", () => saveTrainConfig(true));
     $("btnTrainCfgFold").addEventListener("click", () => {
       const hidden = $("trainCfgBody").classList.toggle("hidden");
@@ -4500,7 +4515,8 @@
     $("condName").value = DEFAULT_DSL.name;
     try {
       await loadMeta();
-      await openRules();
+      // 已登录直接进主页，规则在点「开始训练」时才显示
+      showApp();
     } catch (e) {
       if (!(e instanceof AuthError)) showLogin("无法连接服务端");
     }
