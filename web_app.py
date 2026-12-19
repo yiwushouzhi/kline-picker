@@ -1182,6 +1182,14 @@ def _train_kline_payload(code: str, name: str, start_date: str,
     df = data.fetch_kline(code, beg, end)
     if df is None or df.empty:
         raise RuntimeError("无K线数据")
+    # 前复权数据在早期可能被累计分红打成负价（如 603444 吉比特），这类样本不能训练
+    try:
+        lowest = float(min(df["low"].min(), df["open"].min(),
+                           df["high"].min(), df["close"].min()))
+    except (KeyError, TypeError, ValueError):
+        lowest = 1.0
+    if lowest <= 0:
+        raise RuntimeError("前复权价格异常（出现负价），换一只股票")
     df = data.ensure_today_bar(df, code, end)
     df = data.add_ma(df, windows=tuple(mas))
     dates = [str(x)[:10] for x in df["date"]]
