@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261218a">
+<link rel="stylesheet" href="/static/style.css?v=20261218b">
 </head>
 <body class="theme-dark density-normal">
 
@@ -189,6 +189,11 @@
 
     <!-- 双盲训练 -->
     <section id="viewTrain" class="view hidden">
+      <div class="seg" id="trainMode">
+        <button data-mode="day" class="on" type="button">日K盲训</button>
+        <button data-mode="min5" type="button">五分钟训练</button>
+      </div>
+      <div id="trainDayPanel">
       <div class="card">
         <div class="card-head"><span>训练配置</span>
           <span>
@@ -273,6 +278,35 @@
         <button id="histPrev" class="link">上一页</button>
         <span id="histPageInfo" class="muted small">1 / 1</span>
         <button id="histNext" class="link">下一页</button>
+      </div>
+      </div>
+
+      <div id="trainMinPanel" class="hidden">
+        <div class="card">
+          <div class="card-head"><span>五分钟训练 · 选股</span>
+            <button id="intraRefresh" class="link">刷新</button>
+          </div>
+          <div class="field-row"><label>交易日期</label></div>
+          <div class="date-row">
+            <input type="text" id="intraDate" class="date-input" readonly
+              inputmode="none" placeholder="选日期">
+          </div>
+          <div class="hint" id="intraRangeNote">可选最近约 10 周的交易日</div>
+          <div class="field-row">
+            <label>股票范围</label>
+            <select id="intraPool">
+              <option value="hot">活跃股</option>
+              <option value="custom">自定义代码</option>
+            </select>
+          </div>
+          <input id="intraCodes" class="hidden" placeholder="600000,000001">
+          <button id="intraListBtn" class="wide">列出股票</button>
+          <div id="intraStatus" class="status muted"></div>
+        </div>
+        <div class="list-head"><span>可选股票 <b id="intraCount">0</b></span></div>
+        <div id="intraStocks" class="list"></div>
+        <div class="list-head"><span>五分钟训练记录</span></div>
+        <div id="intraHistory" class="list"></div>
       </div>
     </section>
 
@@ -584,6 +618,46 @@
     </div>
   </div>
   <div id="trainHud" class="train-hud hidden"></div>
+  <div id="intraHud" class="train-hud hidden"></div>
+  <div class="train-bar hidden" id="intraPreviewBar">
+    <div class="train-bar-left">
+      <span id="intraPreviewInfo" class="muted small"></span>
+    </div>
+    <div class="train-bar-right">
+      <button id="intraOpen" class="primary" type="button">开盘训练</button>
+    </div>
+  </div>
+  <div class="train-bar hidden" id="intraBar">
+    <div class="train-bar-left">
+      <button id="intraBuy" class="primary" type="button">买入</button>
+      <button id="intraSell" class="danger-text" type="button">卖出</button>
+      <button id="intraOrderBtn" type="button">挂单</button>
+    </div>
+    <div class="train-bar-right">
+      <button id="intraAuto" type="button">自动</button>
+      <button id="intraNext" type="button">下一根</button>
+    </div>
+  </div>
+  <div class="train-bar hidden" id="intraOrderBar">
+    <div class="train-bar-left">
+      <div class="seg" id="intraOrderAction">
+        <button data-act="buy" class="on" type="button">买入</button>
+        <button data-act="sell" type="button">卖出</button>
+      </div>
+      <div class="seg" id="intraOrderType">
+        <button data-type="breakout" class="on" type="button">突破</button>
+        <button data-type="pullback" type="button">回调</button>
+      </div>
+    </div>
+    <div class="train-bar-right">
+      <button id="intraOrderMinus" type="button">-</button>
+      <span id="intraOrderPrice" class="mono">0.00</span>
+      <button id="intraOrderPlus" type="button">+</button>
+      <button id="intraOrderDrop" class="link hidden" type="button">撤单</button>
+      <button id="intraOrderOk" class="primary" type="button">挂单</button>
+      <button id="intraOrderCancel" class="link" type="button">取消</button>
+    </div>
+  </div>
   <div id="trainRoundMeta" class="train-round-meta hidden"></div>
   <div id="revealInfo" class="status muted"></div>
   <div id="chartConfirm" class="chart-confirm hidden">
@@ -688,6 +762,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261218a"></script>
-<script src="/static/app.js?v=20261218c"></script>
+<script src="/static/app.js?v=20261218d"></script>
 </body>
 </html>

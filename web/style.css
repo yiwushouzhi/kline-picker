@@ -628,6 +628,16 @@ button.hit,
 .train-hud .thu-ret { font-size: 15px; font-weight: 700; }
 .train-hud .thu-pnl { font-weight: 600; }
 .train-hud .thu-st, .train-hud .thu-pos { color: var(--muted); font-size: 11.5px; }
+/* 五分钟训练 HUD */
+.train-hud .th-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  line-height: 1.7;
+}
+.train-hud .up { color: var(--up); }
+.train-hud .down { color: var(--down); }
 
 .train-stats {
   display: grid;

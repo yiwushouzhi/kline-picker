@@ -33,6 +33,7 @@ import pandas as pd
 
 import data
 import deepseek_client as ai
+import web_intra
 from dsl import (CompiledPattern, PatternError, date_positions, df_to_arrays,
                  match_at, trading_days_in_range)
 from train_store import DeferredWriter
@@ -440,6 +441,8 @@ def _save_rules(content: str) -> dict:
 # ===================== 双盲 K 线训练 =====================
 
 _train_cache: dict = {"key": None, "data": None}
+# 5分钟训练可选的交易日（按天缓存，避免每次打开都去拉分钟数据）
+_INTRA_DAYS: dict = {"date": "", "days": []}
 # 写盘走后台合并线程，避免每一次 reveal / trade 都同步序列化整份文件
 _train_writer = DeferredWriter(TRAIN_FILE, _train_cache)
 
@@ -2541,6 +2544,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_curve(q)
         if path == "/api/train/meta_opts":
             return self._train_meta_opts_get()
+        if path == "/api/intra/days":
+            return self._intra_days()
+        if path == "/api/intra/stocks":
+            return self._intra_stocks(q)
+        if path == "/api/intra/preview":
+            return self._intra_preview(q)
+        if path == "/api/intra/sessions":
+            return self._intra_list(q)
+        if path == "/api/intra/session":
+            return self._intra_detail(q)
         if path == "/api/settings":
             return self._json({"ai": _ai_conf(),
                                "appearance": _appearance(),
@@ -2687,6 +2700,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_note_save(body)
         if path == "/api/train/delete":
             return self._train_delete(body)
+        if path == "/api/intra/open":
+            return self._intra_open(body)
+        if path == "/api/intra/step":
+            return self._intra_step(body)
+        if path == "/api/intra/trade":
+            return self._intra_trade(body)
+        if path == "/api/intra/order":
+            return self._intra_order(body)
+        if path == "/api/intra/close":
+            return self._intra_close(body)
         if path == "/api/favorites/add":
             return self._fav_add(body)
         if path == "/api/favorites/add_bulk":
@@ -3181,6 +3204,190 @@ class Handler(BaseHTTPRequestHandler):
         opts = _train_save_meta_user_opts(body or {})
         return self._json({"ok": True, "meta_opts": opts,
                            "meta_req": _train_meta_req(_read_train_raw())})
+
+    # ---------------- 五分钟训练（手机端） ----------------
+    def _intra_days(self):
+        """5分钟数据可用的交易日列表，用于限制可选日期。"""
+        today = datetime.now().strftime("%Y-%m-%d")
+        if _INTRA_DAYS["date"] == today and _INTRA_DAYS["days"]:
+            return self._json({"days": _INTRA_DAYS["days"],
+                               "from": _INTRA_DAYS["days"][0],
+                               "to": _INTRA_DAYS["days"][-1]})
+        try:
+            df = data.fetch_kline_min("600000", 5, extend_hist=True)
+            days = sorted({str(x)[:10] for x in df["date"]})
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"5分钟数据不可用：{e}")
+        _INTRA_DAYS.update({"date": today, "days": days})
+        return self._json({"days": days, "from": days[0], "to": days[-1]})
+
+    def _intra_stocks(self, q: dict):
+        """选股列表：默认给成交活跃的一批，也可用自定义代码。"""
+        try:
+            n = int((q.get("n") or ["80"])[0])
+        except (TypeError, ValueError):
+            n = 80
+        n = max(10, min(300, n))
+        mode = (q.get("mode") or [""])[0]
+        if mode == "custom":
+            codes = [c.strip() for c in (q.get("codes") or [""])[0].split(",")
+                     if c.strip().isdigit() and len(c.strip()) == 6]
+            names = data.fetch_names(codes) if codes else {}
+            items = [{"code": c, "name": names.get(c, c)} for c in codes]
+        else:
+            try:
+                stocks = data.fetch_stock_list(n)
+            except Exception as e:  # noqa: BLE001
+                return self._err(502, f"股票列表获取失败：{e}")
+            items = [{"code": s["code"], "name": s["name"]} for s in stocks]
+        # 列表源偶尔只给代码，用名称接口补全，避免列表里全是数字
+        missing = [i["code"] for i in items
+                   if not i["name"] or i["name"] == i["code"]]
+        if missing:
+            try:
+                names = data.fetch_names(missing[:200])
+            except Exception:  # noqa: BLE001
+                names = {}
+            for it in items:
+                if names.get(it["code"]):
+                    it["name"] = names[it["code"]]
+        return self._json({"items": items})
+
+    def _intra_preview(self, q: dict):
+        """选股预览：截至所选日期的日K，不含之后的数据。"""
+        code = (q.get("code") or [""])[0].strip()
+        date = (q.get("date") or [""])[0].strip()
+        if not code or not date:
+            return self._err(400, "缺少代码或日期")
+        try:
+            ref = datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            return self._err(400, "日期格式错误")
+        beg = (ref - timedelta(days=400)).strftime("%Y%m%d")
+        try:
+            df = data.fetch_kline(code, beg, ref.strftime("%Y%m%d"))
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"日K获取失败：{e}")
+        if df is None or df.empty:
+            return self._err(404, "没有日K数据")
+        df = df[df["date"].astype(str).str[:10] <= date].tail(120)
+        name = data.fetch_names([code]).get(code, code)
+        mas = _appearance()["ma_periods"]
+        df = data.add_ma(df, windows=tuple(mas))
+        out = {
+            "mode": "day", "code": code, "name": name,
+            "dates": [str(x)[:10] for x in df["date"]],
+            "anchor_idx": len(df) - 1,
+            "match_date": date,
+            "mas": list(mas),
+            "open": _num_list(df["open"]), "high": _num_list(df["high"]),
+            "low": _num_list(df["low"]), "close": _num_list(df["close"]),
+            "volume": _num_list(df["volume"], 0),
+        }
+        for w in mas:
+            out[f"ma{w}"] = _num_list(df[f"ma{w}"])
+        return self._json(out)
+
+    def _intra_list(self, q: dict):
+        try:
+            n = int((q.get("n") or ["30"])[0])
+        except (TypeError, ValueError):
+            n = 30
+        return self._json({"items": web_intra.list_sessions(max(1, min(100, n)))})
+
+    def _intra_detail(self, q: dict):
+        sid = (q.get("id") or [""])[0].strip()
+        s = web_intra.get_session(sid) if sid else None
+        if s is None:
+            return self._err(404, "训练记录不存在")
+        return self._json(web_intra.public(s, with_bars=True))
+
+    def _intra_open(self, body: dict):
+        code = str(body.get("code") or "").strip()
+        date = str(body.get("date") or "").strip()
+        name = str(body.get("name") or code).strip()
+        if not code or not date:
+            return self._err(400, "缺少代码或日期")
+        with _train_lock:
+            base = float(_read_train_raw().get("capital")
+                         or TRAIN_BASE_DEFAULT)
+        try:
+            sess = web_intra.open_session(code, name, date, base)
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, f"开盘失败：{e}")
+        return self._json(web_intra.public(sess, with_bars=True))
+
+    def _intra_step(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        try:
+            n = int(body.get("n") or 1)
+        except (TypeError, ValueError):
+            n = 1
+        s = web_intra.get_session(sid) if sid else None
+        if s is None:
+            return self._err(404, "训练记录不存在")
+        r = web_intra.step(s, max(1, min(48, n)))
+        return self._json({"events": r["events"],
+                           "session": web_intra.public(s, with_bars=True)})
+
+    def _intra_trade(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        action = str(body.get("action") or "").strip().lower()
+        if action not in ("buy", "sell"):
+            return self._err(400, "参数错误")
+        s = web_intra.get_session(sid) if sid else None
+        if s is None:
+            return self._err(404, "训练记录不存在")
+        if s.get("status") != "active":
+            return self._err(400, "本局已结束")
+        price = body.get("price")
+        try:
+            t = web_intra.trade(s, action,
+                                float(price) if price not in (None, "") else None)
+        except RuntimeError as e:
+            return self._err(400, str(e))
+        return self._json({"trade": t,
+                           "session": web_intra.public(s, with_bars=True)})
+
+    def _intra_order(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        s = web_intra.get_session(sid) if sid else None
+        if s is None:
+            return self._err(404, "训练记录不存在")
+        if body.get("clear"):
+            s["order"] = None
+            web_intra.flush()
+            return self._json({"ok": True, "order": None,
+                               "session": web_intra.public(s, with_bars=True)})
+        action = str(body.get("action") or "buy").strip().lower()
+        kind = str(body.get("type") or "breakout").strip().lower()
+        try:
+            price = float(body.get("price"))
+        except (TypeError, ValueError):
+            return self._err(400, "填写挂单价")
+        try:
+            order = web_intra.place_order(s, action, kind, price)
+        except RuntimeError as e:
+            return self._err(400, str(e))
+        return self._json({"ok": True, "order": order,
+                           "session": web_intra.public(s, with_bars=True)})
+
+    def _intra_close(self, body: dict):
+        sid = str(body.get("session_id") or "").strip()
+        s = web_intra.get_session(sid) if sid else None
+        if s is None:
+            return self._err(404, "训练记录不存在")
+        res = web_intra.close_session(s)
+        web_intra.flush()
+        # 资金结转：本局结算后的总资金进入账户，下一局沿用
+        with _train_lock:
+            raw = _read_train_raw()
+            raw["capital"] = float(res.get("equity") or 0)
+            _write_train_raw(raw)
+            _flush_train_raw()
+        return self._json({"result": res,
+                           "session": web_intra.public(s, with_bars=True)})
+
 
     def _train_round_detail(self, q: dict):
         rid = (q.get("id") or [""])[0].strip()

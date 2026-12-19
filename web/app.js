@@ -49,6 +49,7 @@
     lastFolder: "",
     modalResolve: null,
     rules: { content: "", loaded: false, editing: false, pendingStart: false },
+    intra: null,          // 五分钟训练状态（首次进入时初始化）
     toastTimer: null,
     stats: { job: null, polling: null, sources: [], samples: [] },
     dateSeq: 0,
@@ -2305,6 +2306,7 @@
     renderLegend(chart.mas, chart.overlay);
     document.getElementById("ratingBar")?.classList.add("hidden");
     document.getElementById("chartModes")?.classList.add("hidden");
+    $("chartActions")?.classList.remove("hidden");
     requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
     if (S.overlay && S.overlay.secid) applyTrainOverlay();
     updateRevealInfo();
@@ -3027,6 +3029,13 @@
   function closeChart() {
     const wasTraining = S.train.active;
     const syncing = wasTraining ? syncTrainReveal() : null;
+    // 关掉五分钟训练界面时停掉自动播放，局本身留在服务端可继续
+    if (S.intra && S.intra.timer) {
+      clearInterval(S.intra.timer);
+      S.intra.timer = null;
+      $("intraAuto").textContent = "自动";
+      $("intraAuto").classList.remove("on");
+    }
     S.chartSeq += 1;
     if (S.landscape) {
       S.landscape = false;
@@ -3036,6 +3045,10 @@
       if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
     }
     $("chartSheet").classList.add("hidden");
+    $("intraBar")?.classList.add("hidden");
+    $("intraHud")?.classList.add("hidden");
+    $("intraPreviewBar")?.classList.add("hidden");
+    $("intraOrderBar")?.classList.add("hidden");
     S.current = null;
     S.train.round = null;
     renderRoundMeta();
@@ -4064,6 +4077,400 @@
     }
   }
 
+  // ---------------- 五分钟训练 ----------------
+  function intraState() {
+    if (!S.intra) {
+      S.intra = {
+        mode: "day", date: "", days: [], stocks: [], session: null,
+        preview: null, timer: null, orderEditing: false,
+        orderAction: "buy", orderType: "breakout", orderPrice: 0,
+      };
+    }
+    return S.intra;
+  }
+
+  function setTrainMode(mode) {
+    const st = intraState();
+    st.mode = mode;
+    document.querySelectorAll("#trainMode button").forEach((b) =>
+      b.classList.toggle("on", b.dataset.mode === mode));
+    $("trainDayPanel").classList.toggle("hidden", mode !== "day");
+    $("trainMinPanel").classList.toggle("hidden", mode !== "min5");
+    if (mode === "min5") {
+      loadIntraDays();
+      loadIntraHistory();
+    }
+  }
+
+  async function loadIntraDays() {
+    const st = intraState();
+    try {
+      const r = await api("/api/intra/days");
+      st.days = r.days || [];
+      $("intraRangeNote").textContent =
+        `可选 ${r.from} 至 ${r.to}，共 ${st.days.length} 个交易日`;
+      if (!$("intraDate").value && r.to) $("intraDate").value = r.to;
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "日期加载失败");
+    }
+  }
+
+  async function loadIntraStocks() {
+    const st = intraState();
+    const date = $("intraDate").value.trim();
+    if (!date) { toast("请先选择交易日期"); return; }
+    st.date = date;
+    if ($("intraPool").value === "custom" && !$("intraCodes").value.trim()) {
+      toast("请输入股票代码"); return;
+    }
+    $("intraStatus").textContent = "正在获取股票列表…";
+    $("intraStocks").innerHTML = "";
+    try {
+      const mode = $("intraPool").value;
+      const codes = $("intraCodes").value.trim();
+      const r = await api(`/api/intra/stocks?mode=${mode}&codes=${
+        encodeURIComponent(codes)}&n=80`);
+      st.stocks = r.items || [];
+      renderIntraStocks();
+      $("intraStatus").textContent = st.stocks.length
+        ? `已列出 ${st.stocks.length} 只，点一只看日K预览`
+        : "没有可用股票";
+    } catch (e) {
+      $("intraStatus").textContent = e.message || "获取失败";
+      if (!(e instanceof AuthError)) toast(e.message || "获取失败");
+    }
+  }
+
+  function renderIntraStocks() {
+    const st = intraState();
+    $("intraCount").textContent = st.stocks.length;
+    $("intraStocks").innerHTML = st.stocks.map((s) => `
+      <div class="list-item intra-stock" data-code="${s.code}"
+        data-name="${s.name}">
+        <div class="li-main"><b>${s.name}</b>
+          <span class="muted small">${s.code}</span></div>
+      </div>`).join("");
+  }
+
+  async function intraPreview(code, name) {
+    const st = intraState();
+    const date = $("intraDate").value.trim();
+    if (!date) { toast("请先选择交易日期"); return; }
+    try {
+      const p = await api(`/api/intra/preview?code=${code}&date=${date}`);
+      st.preview = { code, name: p.name || name, date, payload: p };
+      openIntraSheet(p, p.name || name, date);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "预览加载失败");
+    }
+  }
+
+  function openIntraSheet(payload, name, date) {
+    $("chartSheet").classList.remove("hidden");
+    S.current = { code: payload.code, name, date, source: "intra" };
+    S.chartMode = "day";
+    $("chartName").textContent = name;
+    $("chartCode").textContent = `${payload.code} · ${date}`;
+    $("ohlcBar").textContent = "选股预览：点「开盘训练」开始五分钟交易";
+    $("revealInfo").textContent = "";
+    if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
+    S.chart.setOptions(chartOptions());
+    S.chart.setData(payload);
+    S.chart.setMarkers([]);
+    S.chart.setLevels(null);
+    renderLegend(payload.mas || [], null);
+    document.getElementById("ratingBar")?.classList.add("hidden");
+    document.getElementById("chartModes")?.classList.add("hidden");
+    $("chartActions")?.classList.add("hidden");
+    $("trainBar")?.classList.add("hidden");
+    $("trainHud")?.classList.add("hidden");
+    $("intraBar").classList.add("hidden");
+    $("intraPreviewBar").classList.remove("hidden");
+    $("intraPreviewInfo").textContent = "确认交易日期后开盘";
+    requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
+  }
+
+  async function intraOpen() {
+    const st = intraState();
+    if (!st.preview) return;
+    $("intraPreviewInfo").textContent = "正在开盘…";
+    try {
+      const r = await api("/api/intra/open", {
+        method: "POST",
+        body: JSON.stringify({
+          code: st.preview.code, name: st.preview.name,
+          date: st.preview.date,
+        }),
+      });
+      st.session = r;
+      $("intraPreviewBar").classList.add("hidden");
+      $("intraHud").classList.remove("hidden");
+      intraRender();
+      toast(`开盘 ${r.bars.length ? r.bars[0].t.slice(11) : ""}`);
+    } catch (e) {
+      $("intraPreviewInfo").textContent = "开盘失败，请换一只股票";
+      if (!(e instanceof AuthError)) toast(e.message || "开盘失败");
+    }
+  }
+
+  function intraPayload(sess) {
+    const bars = sess.bars || [];
+    return {
+      mode: "min5", code: sess.code, name: sess.name,
+      dates: bars.map((b) => b.t),
+      open: bars.map((b) => b.o), high: bars.map((b) => b.h),
+      low: bars.map((b) => b.l), close: bars.map((b) => b.c),
+      volume: bars.map((b) => b.v),
+      anchor_idx: bars.length - 1,
+    };
+  }
+
+  function intraRender() {
+    const st = intraState();
+    const sess = st.session;
+    if (!sess) return;
+    const f = sess.figures || {};
+    if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
+    S.chart.setOptions(chartOptions());
+    S.chart.setIntraday(intraPayload(sess));
+    const idxOf = {};
+    (sess.bars || []).forEach((b, i) => { idxOf[b.t] = i; });
+    const markers = (sess.trades || []).map((t) => (
+      idxOf[t.t] == null ? null
+        : { idx: idxOf[t.t], price: t.price, type: t.action }
+    )).filter(Boolean);
+    S.chart.setMarkers(markers);
+
+    $("chartName").textContent = sess.name;
+    $("chartCode").textContent = `${sess.code} · ${sess.date}`;
+    const hold = f.holding
+      ? `持仓 ${f.shares} 股 @${(f.pos || {}).price}`
+      : "空仓";
+    const pl = `${f.profit >= 0 ? "+" : ""}${f.profit}`;
+    const ord = sess.order
+      ? ` · ${sess.order.action === "sell" ? "卖出" : "买入"}挂单 ${
+        sess.order.kind === "breakout" ? "突破" : "回调"} ${
+        (+sess.order.price).toFixed(2)}`
+      : "";
+    $("intraHud").innerHTML =
+      `<div class="th-row"><span>${f.day} ${f.time}</span>
+        <span>${sess.status === "active" ? "进行中" : "已结束"}</span></div>
+       <div class="th-row"><span>总资金 ${f.equity}</span>
+        <span class="${f.profit >= 0 ? "up" : "down"}">${pl}</span></div>
+       <div class="th-row"><span>${hold}</span>
+        <span class="muted small">${f.reveal + 1}/${f.total}${ord}</span></div>`;
+
+    $("intraBar").classList.toggle("hidden", sess.status !== "active");
+    $("intraBuy").disabled = !!f.holding;
+    $("intraSell").disabled = !f.holding || !f.can_sell;
+    $("intraNext").disabled = sess.status !== "active";
+    if (sess.status !== "active") {
+      $("intraHud").classList.remove("hidden");
+      $("ohlcBar").textContent = "本局已结束";
+    } else {
+      $("ohlcBar").textContent = f.can_sell
+        ? "可卖出（T+1 已过）" : "买入当天不能卖，下一交易日可卖";
+    }
+    requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
+  }
+
+  async function intraStep(n = 1) {
+    const st = intraState();
+    if (!st.session || st.session.status !== "active") return;
+    try {
+      const r = await api("/api/intra/step", {
+        method: "POST",
+        body: JSON.stringify({ session_id: st.session.id, n }),
+      });
+      st.session = r.session;
+      intraRender();
+      (r.events || []).forEach((ev) => {
+        toast(`${ev.note || "挂单成交"} @${ev.price}`);
+      });
+      if (st.session.status !== "active") intraFinish();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "推进失败");
+    }
+  }
+
+  function intraAutoToggle() {
+    const st = intraState();
+    if (st.timer) {
+      clearInterval(st.timer);
+      st.timer = null;
+      $("intraAuto").textContent = "自动";
+      $("intraAuto").classList.remove("on");
+      return;
+    }
+    $("intraAuto").textContent = "暂停";
+    $("intraAuto").classList.add("on");
+    st.busy = false;
+    st.timer = setInterval(async () => {
+      if (!st.session || st.session.status !== "active") {
+        intraAutoToggle();
+        return;
+      }
+      if (st.busy) return;       // 上一根还没回来，避免请求堆积
+      st.busy = true;
+      try {
+        await intraStep(1);
+      } finally {
+        st.busy = false;
+      }
+    }, 900);
+  }
+
+  async function intraTrade(action) {
+    const st = intraState();
+    if (!st.session || st.session.status !== "active") return;
+    try {
+      const r = await api("/api/intra/trade", {
+        method: "POST",
+        body: JSON.stringify({ session_id: st.session.id, action }),
+      });
+      st.session = r.session;
+      intraRender();
+      toast(action === "buy"
+        ? `买入 ${r.trade.price}，满仓`
+        : `卖出 ${r.trade.price}，盈亏 ${r.trade.pnl}`);
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "交易失败");
+    }
+  }
+
+  function intraOrderOpen() {
+    const st = intraState();
+    if (!st.session || st.session.status !== "active") return;
+    const f = st.session.figures || {};
+    st.orderEditing = true;
+    st.orderAction = f.holding ? "sell" : "buy";
+    st.orderType = "breakout";
+    const last = +f.last || 0;
+    st.orderPrice = +(last * (st.orderAction === "sell" ? 1.01 : 0.99)).toFixed(2);
+    document.querySelectorAll("#intraOrderAction button").forEach((b) =>
+      b.classList.toggle("on", b.dataset.act === st.orderAction));
+    document.querySelectorAll("#intraOrderType button").forEach((b) =>
+      b.classList.toggle("on", b.dataset.type === st.orderType));
+    $("intraOrderDrop").classList.toggle("hidden", !st.session.order);
+    $("intraOrderBar").classList.remove("hidden");
+    intraOrderVal();
+  }
+
+  function intraOrderVal() {
+    const st = intraState();
+    $("intraOrderPrice").textContent = (+st.orderPrice).toFixed(2);
+  }
+
+  function intraOrderNudge(step) {
+    const st = intraState();
+    st.orderPrice = Math.max(0.01, +(+st.orderPrice + step).toFixed(2));
+    intraOrderVal();
+  }
+
+  async function intraOrderSubmit() {
+    const st = intraState();
+    if (!st.session) return;
+    try {
+      const r = await api("/api/intra/order", {
+        method: "POST",
+        body: JSON.stringify({
+          session_id: st.session.id, action: st.orderAction,
+          type: st.orderType, price: +st.orderPrice,
+        }),
+      });
+      st.session = r.session;
+      st.orderEditing = false;
+      $("intraOrderBar").classList.add("hidden");
+      intraRender();
+      toast("已挂单");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "挂单失败");
+    }
+  }
+
+  async function intraOrderDrop() {
+    const st = intraState();
+    if (!st.session) return;
+    try {
+      const r = await api("/api/intra/order", {
+        method: "POST",
+        body: JSON.stringify({ session_id: st.session.id, clear: true }),
+      });
+      st.session = r.session;
+      st.orderEditing = false;
+      $("intraOrderBar").classList.add("hidden");
+      intraRender();
+      toast("已撤单");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "撤单失败");
+    }
+  }
+
+  async function intraFinish() {
+    const st = intraState();
+    if (!st.session) return;
+    if (st.timer) {
+      clearInterval(st.timer);
+      st.timer = null;
+      $("intraAuto").textContent = "自动";
+      $("intraAuto").classList.remove("on");
+    }
+    try {
+      const r = await api("/api/intra/close", {
+        method: "POST",
+        body: JSON.stringify({ session_id: st.session.id }),
+      });
+      st.session = r.session;
+      intraRender();
+      const res = r.result || {};
+      toast(`本局结束：${res.profit >= 0 ? "+" : ""}${res.profit}，` +
+        `资金 ${res.equity}`);
+      loadIntraHistory();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "结算失败");
+    }
+  }
+
+  async function loadIntraHistory() {
+    try {
+      const r = await api("/api/intra/sessions?n=20");
+      const items = r.items || [];
+      $("intraHistory").innerHTML = items.length ? items.map((s) => {
+        const res = s.result || {};
+        const f = s.figures || {};
+        return `<div class="list-item intra-hist" data-id="${s.id}">
+          <div class="li-main"><b>${s.name}</b>
+            <span class="muted small">${s.code} · ${s.date}</span></div>
+          <div class="li-side muted small">${
+            s.status === "active" ? "进行中" :
+            `${res.profit >= 0 ? "+" : ""}${res.profit}`}</div>
+        </div>`;
+      }).join("") : '<div class="empty muted">还没有记录</div>';
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "记录加载失败");
+    }
+  }
+
+  async function intraResume(sid) {
+    try {
+      const r = await api(`/api/intra/session?id=${sid}`);
+      const st = intraState();
+      st.session = r;
+      st.preview = { code: r.code, name: r.name, date: r.date };
+      $("chartSheet").classList.remove("hidden");
+      S.current = { code: r.code, name: r.name, date: r.date, source: "intra" };
+      document.getElementById("chartModes")?.classList.add("hidden");
+      $("chartActions")?.classList.add("hidden");
+      $("trainBar")?.classList.add("hidden");
+      $("trainHud")?.classList.add("hidden");
+      $("intraPreviewBar").classList.add("hidden");
+      intraRender();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "打开失败");
+    }
+  }
+
+
   // ---------------- 训练规则 ----------------
   function renderRules() {
     const editing = S.rules.editing;
@@ -4206,6 +4613,70 @@
       el.addEventListener("focus", () => openDatePicker(el));
     });
     $("btnTrainStart").addEventListener("click", requestStartTraining);
+
+    // ---- 五分钟训练 ----
+    document.querySelectorAll("#trainMode button").forEach((b) => {
+      b.addEventListener("click", () => setTrainMode(b.dataset.mode));
+    });
+    $("intraDate").addEventListener("click", () => openDatePicker($("intraDate")));
+    $("intraDate").addEventListener("focus", () => openDatePicker($("intraDate")));
+    $("intraPool").addEventListener("change", () => {
+      $("intraCodes").classList.toggle("hidden",
+        $("intraPool").value !== "custom");
+    });
+    $("intraListBtn").addEventListener("click", loadIntraStocks);
+    $("intraRefresh").addEventListener("click", async () => {
+      await loadIntraDays();
+      await loadIntraStocks();
+      await loadIntraHistory();
+    });
+    $("intraStocks").addEventListener("click", (e) => {
+      const row = e.target.closest(".intra-stock");
+      if (row) intraPreview(row.dataset.code, row.dataset.name);
+    });
+    $("intraHistory").addEventListener("click", (e) => {
+      const row = e.target.closest(".intra-hist");
+      if (row) intraResume(row.dataset.id);
+    });
+    $("intraOpen").addEventListener("click", intraOpen);
+    $("intraBuy").addEventListener("click", () => intraTrade("buy"));
+    $("intraSell").addEventListener("click", () => intraTrade("sell"));
+    $("intraNext").addEventListener("click", () => intraStep(1));
+    $("intraAuto").addEventListener("click", intraAutoToggle);
+    $("intraOrderBtn").addEventListener("click", intraOrderOpen);
+    $("intraOrderMinus").addEventListener("click", () => intraOrderNudge(-0.01));
+    $("intraOrderPlus").addEventListener("click", () => intraOrderNudge(0.01));
+    $("intraOrderPrice").addEventListener("click", () => {
+      const st = intraState();
+      const v = window.prompt("挂单价", (+st.orderPrice).toFixed(2));
+      if (v == null) return;
+      const n = Number(v);
+      if (!(n > 0)) { toast("挂单价需大于 0"); return; }
+      st.orderPrice = +n.toFixed(2);
+      intraOrderVal();
+    });
+    $("intraOrderOk").addEventListener("click", intraOrderSubmit);
+    $("intraOrderDrop").addEventListener("click", intraOrderDrop);
+    $("intraOrderCancel").addEventListener("click", () => {
+      intraState().orderEditing = false;
+      $("intraOrderBar").classList.add("hidden");
+    });
+    document.querySelectorAll("#intraOrderAction button").forEach((b) => {
+      b.addEventListener("click", () => {
+        const st = intraState();
+        st.orderAction = b.dataset.act;
+        document.querySelectorAll("#intraOrderAction button").forEach((x) =>
+          x.classList.toggle("on", x === b));
+      });
+    });
+    document.querySelectorAll("#intraOrderType button").forEach((b) => {
+      b.addEventListener("click", () => {
+        const st = intraState();
+        st.orderType = b.dataset.type;
+        document.querySelectorAll("#intraOrderType button").forEach((x) =>
+          x.classList.toggle("on", x === b));
+      });
+    });
     $("btnTrainCfgSave").addEventListener("click", () => saveTrainConfig(true));
     $("btnTrainCfgFold").addEventListener("click", () => {
       const hidden = $("trainCfgBody").classList.toggle("hidden");
