@@ -3048,6 +3048,7 @@
     $("intraBar")?.classList.add("hidden");
     $("intraHud")?.classList.add("hidden");
     $("intraPreviewBar")?.classList.add("hidden");
+    $("intraPreviewInfo")?.classList.add("hidden");
     $("intraOrderBar")?.classList.add("hidden");
     S.current = null;
     S.train.round = null;
@@ -4084,6 +4085,8 @@
         mode: "day", date: "", days: [], stocks: [], session: null,
         preview: null, timer: null, orderEditing: false,
         orderAction: "buy", orderType: "breakout", orderPrice: 0,
+        watch: [], scanJob: "", scanTimer: null, scanning: false,
+        source: "stocks", index: -1, viewMode: "day", busy: false,
       };
     }
     return S.intra;
@@ -4098,80 +4101,285 @@
     $("trainMinPanel").classList.toggle("hidden", mode !== "min5");
     if (mode === "min5") {
       loadIntraDays();
+      loadIntraWatch();
       loadIntraHistory();
     }
   }
 
   async function loadIntraDays() {
-    const st = intraState();
     try {
       const r = await api("/api/intra/days");
-      st.days = r.days || [];
-      $("intraRangeNote").textContent =
-        `可选 ${r.from} 至 ${r.to}，共 ${st.days.length} 个交易日`;
       if (!$("intraDate").value && r.to) $("intraDate").value = r.to;
+      $("intraRangeNote").textContent =
+        "选历史交易日，列表按当日成交额排序；无5分钟数据时可先看日K";
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "日期加载失败");
     }
+  }
+
+  function intraPoolConf() {
+    const mode = $("intraPool").value;
+    const exclude = {};
+    ["st", "star", "chinext", "bse"].forEach((k) => {
+      exclude[k] = $("intraExcl_" + k).checked;
+    });
+    if (mode === "custom") {
+      return { mode, codes: $("intraCodes").value.trim()
+        .split(/[,，\s]+/).filter(Boolean) };
+    }
+    return { mode, n: 100, exclude };
+  }
+
+  function fmtAmount(v) {
+    if (v == null || isNaN(v)) return "—";
+    if (v >= 1e8) return (v / 1e8).toFixed(2) + "亿";
+    if (v >= 1e4) return (v / 1e4).toFixed(1) + "万";
+    return String(Math.round(v));
   }
 
   async function loadIntraStocks() {
     const st = intraState();
     const date = $("intraDate").value.trim();
     if (!date) { toast("请先选择交易日期"); return; }
-    st.date = date;
-    if ($("intraPool").value === "custom" && !$("intraCodes").value.trim()) {
+    const pool = intraPoolConf();
+    if (pool.mode === "custom" && !pool.codes.length) {
       toast("请输入股票代码"); return;
     }
-    $("intraStatus").textContent = "正在获取股票列表…";
+    if (st.scanning) return;
+    st.date = date;
+    st.scanning = true;
+    $("intraListBtn").disabled = true;
+    $("intraStatus").textContent = "正在按当日成交额统计…";
     $("intraStocks").innerHTML = "";
+    st.stocks = [];
+    renderIntraStocks();
     try {
-      const mode = $("intraPool").value;
-      const codes = $("intraCodes").value.trim();
-      const r = await api(`/api/intra/stocks?mode=${mode}&codes=${
-        encodeURIComponent(codes)}&n=80`);
-      st.stocks = r.items || [];
-      renderIntraStocks();
-      $("intraStatus").textContent = st.stocks.length
-        ? `已列出 ${st.stocks.length} 只，点一只看日K预览`
-        : "没有可用股票";
+      const r = await api("/api/intra/scan", {
+        method: "POST",
+        body: JSON.stringify({ date, pool }),
+      }, { timeoutMs: 120000 });
+      st.scanJob = r.job;
+      if (st.scanTimer) clearInterval(st.scanTimer);
+      st.scanTimer = setInterval(pollIntraScan, 900);
+      pollIntraScan();
     } catch (e) {
+      st.scanning = false;
+      $("intraListBtn").disabled = false;
       $("intraStatus").textContent = e.message || "获取失败";
       if (!(e instanceof AuthError)) toast(e.message || "获取失败");
     }
   }
 
-  function renderIntraStocks() {
+  async function pollIntraScan() {
     const st = intraState();
-    $("intraCount").textContent = st.stocks.length;
-    $("intraStocks").innerHTML = st.stocks.map((s) => `
-      <div class="list-item intra-stock" data-code="${s.code}"
-        data-name="${s.name}">
-        <div class="li-main"><b>${s.name}</b>
-          <span class="muted small">${s.code}</span></div>
-      </div>`).join("");
+    if (!st.scanJob) return;
+    try {
+      const r = await api(`/api/intra/scan?job=${st.scanJob}`,
+        null, { timeoutMs: 30000 });
+      st.stocks = r.items || [];
+      renderIntraStocks();
+      const total = r.total || 0;
+      $("intraStatus").textContent = r.finished
+        ? (r.error ? r.error
+          : `共 ${total} 只，按 ${st.date} 成交额降序` +
+            (r.shown < total ? `，显示前 ${r.shown} 只` : "") +
+            "，点个股看K线")
+        : `已统计 ${r.done}/${total || "…"} 只，可随时点个股预览`;
+      if (r.finished) {
+        clearInterval(st.scanTimer);
+        st.scanTimer = null;
+        st.scanning = false;
+        $("intraListBtn").disabled = false;
+      }
+    } catch (e) {
+      if (e instanceof AuthError) {
+        clearInterval(st.scanTimer);
+        st.scanTimer = null;
+        st.scanning = false;
+        $("intraListBtn").disabled = false;
+      }
+      // 单次状态失败忽略，下一轮继续
+    }
   }
 
-  async function intraPreview(code, name) {
+  function renderIntraStocks() {
     const st = intraState();
-    const date = $("intraDate").value.trim();
+    const kw = ($("intraFilter").value || "").trim().toLowerCase();
+    const items = kw ? st.stocks.filter((s) =>
+      s.code.includes(kw) || (s.name || "").toLowerCase().includes(kw))
+      : st.stocks;
+    $("intraCount").textContent = items.length;
+    const rows = items.slice(0, 400).map((s) => {
+      const i = st.stocks.indexOf(s);
+      const pct = s.pct == null ? "" :
+        `<span class="tag ${s.pct >= 0 ? "up" : "down"}">${
+          s.pct >= 0 ? "+" : ""}${s.pct}%</span>`;
+      return `<div class="row intra-stock" data-code="${s.code}"
+        data-name="${s.name}" data-idx="${i}">
+        <div class="row-main"><b>${s.name}</b>
+          <span class="code">${s.code}</span>
+          ${s.day && s.day !== st.date ?
+            `<span class="code">${s.day.slice(5)}</span>` : ""}</div>
+        <span class="date">${s.amount == null ? "—" :
+          (s.est ? "约" : "") + fmtAmount(s.amount)}</span>${pct}
+      </div>`;
+    }).join("");
+    $("intraStocks").innerHTML = rows ||
+      '<div class="empty muted">暂无数据，先点「列出股票」</div>';
+  }
+
+  async function loadIntraWatch() {
+    const st = intraState();
+    try {
+      const r = await api("/api/intra/watch");
+      st.watch = r.items || [];
+      renderIntraWatch();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "自选加载失败");
+    }
+  }
+
+  function renderIntraWatch() {
+    const st = intraState();
+    $("intraWatchCount").textContent = st.watch.length;
+    $("intraWatch").innerHTML = st.watch.length ? st.watch.map((s, i) => `
+      <div class="row intra-watch" data-code="${s.code}"
+        data-name="${s.name}" data-idx="${i}">
+        <div class="row-main"><b>${s.name}</b>
+          <span class="code">${s.code}</span></div>
+        <span class="date">${s.date || ""}</span>
+        <button class="link intra-watch-del" data-code="${s.code}"
+          type="button">移除</button>
+      </div>`).join("") : '<div class="empty muted">还没有自选，打开个股后点「加自选」</div>';
+  }
+
+  async function intraWatchDel(code) {
+    const st = intraState();
+    try {
+      const r = await api("/api/intra/watch", {
+        method: "POST", body: JSON.stringify({ action: "del", code }),
+      });
+      st.watch = r.items || [];
+      renderIntraWatch();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "移除失败");
+    }
+  }
+
+  function intraList(st) {
+    return st.source === "watch" ? st.watch : st.stocks;
+  }
+
+  async function intraPreview(code, name, source, index) {
+    const st = intraState();
+    if (source) st.source = source;
+    if (index != null && index >= 0) st.index = index;
+    let date = $("intraDate").value.trim();
+    if (st.source === "watch" && st.watch[st.index] &&
+        st.watch[st.index].date) {
+      date = st.watch[st.index].date;   // 自选按各自保存的日期看K线
+    }
     if (!date) { toast("请先选择交易日期"); return; }
+    st.viewMode = "day";
+    st.session = null;
     try {
       const p = await api(`/api/intra/preview?code=${code}&date=${date}`);
-      st.preview = { code, name: p.name || name, date, payload: p };
-      openIntraSheet(p, p.name || name, date);
+      // 名称接口偶尔只回代码，这时沿用列表里的中文名
+      const disp = (p.name && p.name !== code) ? p.name : (name || p.name);
+      st.preview = { code, name: disp, date, payload: p };
+      openIntraSheet(p, disp, date);
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "预览加载失败");
     }
   }
 
+  function intraNavStock(step) {
+    const st = intraState();
+    const list = intraList(st);
+    if (!list.length) { toast("列表为空"); return; }
+    const i = st.index + step;
+    if (i < 0 || i >= list.length) {
+      toast(step > 0 ? "已经是最后一只" : "已经是第一只");
+      return;
+    }
+    const s = list[i];
+    intraPreview(s.code, s.name, st.source, i);
+  }
+
+  function intraPreviewBar() {
+    const st = intraState();
+    const list = intraList(st);
+    $("intraPrevStock").disabled = st.index <= 0;
+    $("intraNextStock").disabled = st.index < 0 || st.index >= list.length - 1;
+    const inWatch = st.preview &&
+      st.watch.some((w) => w.code === st.preview.code);
+    $("intraWatchAdd").textContent = inWatch ? "已自选" : "加自选";
+    $("intraWatchAdd").disabled = !!inWatch;
+    document.querySelectorAll("#intraViewMode button").forEach((b) =>
+      b.classList.toggle("on", b.dataset.vm === st.viewMode));
+    $("intraPreviewInfo").textContent =
+      `${st.viewMode === "day" ? "日K（截至所选日期）" : "五分钟历史K线"} · ${
+        st.index >= 0 ? `${st.index + 1}/${list.length}` : "未在列表中"}`;
+  }
+
+  async function intraSetView(vm) {
+    const st = intraState();
+    if (!st.preview || st.viewMode === vm) return;
+    st.viewMode = vm;
+    intraPreviewBar();
+    $("ohlcBar").textContent = vm === "min5" ? "正在取五分钟K线…" : "正在取日K…";
+    try {
+      const p = await api(`/api/intra/kline?code=${st.preview.code}&mode=${vm
+        }&date=${st.preview.date}`);
+      st.preview.payload = p;
+      S.chartMode = vm === "min5" ? "min5" : "day";
+      if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
+      S.chart.setOptions(chartOptions());
+      if (vm === "min5") {
+        S.chart.setIntraday(p);
+        renderLegend([], null);
+        $("ohlcBar").textContent = "五分钟历史K线（只读），点「开盘训练」开始交易";
+      } else {
+        S.chart.setData(p);
+        renderLegend(p.mas || [], null);
+        $("ohlcBar").textContent = "日K预览：点「开盘训练」开始五分钟交易";
+      }
+      S.chart.setMarkers([]);
+      S.chart.setLevels(null);
+    } catch (e) {
+      st.viewMode = vm === "min5" ? "day" : "min5";
+      intraPreviewBar();
+      $("ohlcBar").textContent = e.message || "K线加载失败";
+      if (!(e instanceof AuthError)) toast(e.message || "K线加载失败");
+    }
+  }
+
+  async function intraWatchAdd() {
+    const st = intraState();
+    if (!st.preview) return;
+    try {
+      const r = await api("/api/intra/watch", {
+        method: "POST",
+        body: JSON.stringify({ action: "add", code: st.preview.code,
+          name: st.preview.name, date: st.preview.date }),
+      });
+      st.watch = r.items || [];
+      renderIntraWatch();
+      intraPreviewBar();
+      toast("已加入自选");
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message || "加自选失败");
+    }
+  }
+
   function openIntraSheet(payload, name, date) {
+    const st = intraState();
     $("chartSheet").classList.remove("hidden");
     S.current = { code: payload.code, name, date, source: "intra" };
     S.chartMode = "day";
     $("chartName").textContent = name;
     $("chartCode").textContent = `${payload.code} · ${date}`;
-    $("ohlcBar").textContent = "选股预览：点「开盘训练」开始五分钟交易";
+    $("ohlcBar").textContent = "日K预览：点「开盘训练」开始五分钟交易";
     $("revealInfo").textContent = "";
     if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
     S.chart.setOptions(chartOptions());
@@ -4184,9 +4392,12 @@
     $("chartActions")?.classList.add("hidden");
     $("trainBar")?.classList.add("hidden");
     $("trainHud")?.classList.add("hidden");
+    $("intraHud").classList.add("hidden");
     $("intraBar").classList.add("hidden");
+    $("intraOrderBar").classList.add("hidden");
     $("intraPreviewBar").classList.remove("hidden");
-    $("intraPreviewInfo").textContent = "确认交易日期后开盘";
+    $("intraPreviewInfo").classList.remove("hidden");
+    intraPreviewBar();
     requestAnimationFrame(() => { if (S.chart) S.chart.resize(); });
   }
 
@@ -4204,11 +4415,12 @@
       });
       st.session = r;
       $("intraPreviewBar").classList.add("hidden");
+      $("intraPreviewInfo").classList.add("hidden");
       $("intraHud").classList.remove("hidden");
       intraRender();
       toast(`开盘 ${r.bars.length ? r.bars[0].t.slice(11) : ""}`);
     } catch (e) {
-      $("intraPreviewInfo").textContent = "开盘失败，请换一只股票";
+      $("intraPreviewInfo").textContent = e.message || "开盘失败，请换一只股票";
       if (!(e instanceof AuthError)) toast(e.message || "开盘失败");
     }
   }
@@ -4230,9 +4442,11 @@
     const sess = st.session;
     if (!sess) return;
     const f = sess.figures || {};
+    S.chartMode = "min5";
     if (!S.chart) S.chart = new KChart($("kline"), chartOptions());
     S.chart.setOptions(chartOptions());
     S.chart.setIntraday(intraPayload(sess));
+    renderLegend([], null);
     const idxOf = {};
     (sess.bars || []).forEach((b, i) => { idxOf[b.t] = i; });
     const markers = (sess.trades || []).map((t) => (
@@ -4464,6 +4678,8 @@
       $("trainBar")?.classList.add("hidden");
       $("trainHud")?.classList.add("hidden");
       $("intraPreviewBar").classList.add("hidden");
+      $("intraPreviewInfo").classList.add("hidden");
+      $("intraHud").classList.remove("hidden");
       intraRender();
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message || "打开失败");
@@ -4621,19 +4837,36 @@
     $("intraDate").addEventListener("click", () => openDatePicker($("intraDate")));
     $("intraDate").addEventListener("focus", () => openDatePicker($("intraDate")));
     $("intraPool").addEventListener("change", () => {
-      $("intraCodes").classList.toggle("hidden",
-        $("intraPool").value !== "custom");
+      const custom = $("intraPool").value === "custom";
+      $("intraCodes").classList.toggle("hidden", !custom);
+      $("intraExclBox").classList.toggle("hidden", custom);
     });
     $("intraListBtn").addEventListener("click", loadIntraStocks);
+    $("intraFilter").addEventListener("input", renderIntraStocks);
     $("intraRefresh").addEventListener("click", async () => {
       await loadIntraDays();
-      await loadIntraStocks();
+      await loadIntraWatch();
       await loadIntraHistory();
     });
+    $("intraWatchRefresh").addEventListener("click", loadIntraWatch);
     $("intraStocks").addEventListener("click", (e) => {
       const row = e.target.closest(".intra-stock");
-      if (row) intraPreview(row.dataset.code, row.dataset.name);
+      if (row) intraPreview(row.dataset.code, row.dataset.name,
+        "stocks", Number(row.dataset.idx));
     });
+    $("intraWatch").addEventListener("click", (e) => {
+      const del = e.target.closest(".intra-watch-del");
+      if (del) { intraWatchDel(del.dataset.code); return; }
+      const row = e.target.closest(".intra-watch");
+      if (row) intraPreview(row.dataset.code, row.dataset.name,
+        "watch", Number(row.dataset.idx));
+    });
+    document.querySelectorAll("#intraViewMode button").forEach((b) => {
+      b.addEventListener("click", () => intraSetView(b.dataset.vm));
+    });
+    $("intraWatchAdd").addEventListener("click", intraWatchAdd);
+    $("intraPrevStock").addEventListener("click", () => intraNavStock(-1));
+    $("intraNextStock").addEventListener("click", () => intraNavStock(1));
     $("intraHistory").addEventListener("click", (e) => {
       const row = e.target.closest(".intra-hist");
       if (row) intraResume(row.dataset.id);

@@ -14,7 +14,7 @@
 <title>K线形态选股器</title>
 <link rel="manifest" href="/manifest.webmanifest">
 <link rel="apple-touch-icon" href="/static/icon-192.png">
-<link rel="stylesheet" href="/static/style.css?v=20261218b">
+<link rel="stylesheet" href="/static/style.css?v=20261221a">
 </head>
 <body class="theme-dark density-normal">
 
@@ -291,20 +291,33 @@
             <input type="text" id="intraDate" class="date-input" readonly
               inputmode="none" placeholder="选日期">
           </div>
-          <div class="hint" id="intraRangeNote">可选最近约 10 周的交易日</div>
+          <div class="hint" id="intraRangeNote">选历史交易日，列表按当日成交额排序</div>
           <div class="field-row">
             <label>股票范围</label>
             <select id="intraPool">
-              <option value="hot">活跃股</option>
+              <option value="hot">活跃股（市值前100）</option>
+              <option value="all">全部A股</option>
               <option value="custom">自定义代码</option>
             </select>
           </div>
+          <div id="intraExclBox" class="chips">
+            <label class="chip"><input type="checkbox" id="intraExcl_st" checked>剔除ST</label>
+            <label class="chip"><input type="checkbox" id="intraExcl_star" checked>剔除科创板</label>
+            <label class="chip"><input type="checkbox" id="intraExcl_chinext" checked>剔除创业板</label>
+            <label class="chip"><input type="checkbox" id="intraExcl_bse" checked>剔除北证</label>
+          </div>
           <input id="intraCodes" class="hidden" placeholder="600000,000001">
-          <button id="intraListBtn" class="wide">列出股票</button>
+          <button id="intraListBtn" class="wide">列出股票（按当日成交额）</button>
           <div id="intraStatus" class="status muted"></div>
         </div>
-        <div class="list-head"><span>可选股票 <b id="intraCount">0</b></span></div>
+        <div class="list-head"><span>股票列表 <b id="intraCount">0</b></span></div>
+        <input id="intraFilter" placeholder="输入代码或名称过滤">
         <div id="intraStocks" class="list"></div>
+        <div class="list-head"><span>自选 <b id="intraWatchCount">0</b></span>
+          <button id="intraWatchRefresh" class="link">刷新</button>
+        </div>
+        <div class="hint">点个股看K线，可切换日K / 五分钟；点「开盘训练」开始五分钟交易</div>
+        <div id="intraWatch" class="list"></div>
         <div class="list-head"><span>五分钟训练记录</span></div>
         <div id="intraHistory" class="list"></div>
       </div>
@@ -619,11 +632,18 @@
   </div>
   <div id="trainHud" class="train-hud hidden"></div>
   <div id="intraHud" class="train-hud hidden"></div>
+  <div id="intraPreviewInfo" class="status muted hidden"></div>
   <div class="train-bar hidden" id="intraPreviewBar">
     <div class="train-bar-left">
-      <span id="intraPreviewInfo" class="muted small"></span>
+      <div class="seg seg-sm" id="intraViewMode">
+        <button data-vm="day" class="on" type="button">日K</button>
+        <button data-vm="min5" type="button">五分钟</button>
+      </div>
+      <button id="intraWatchAdd" type="button">加自选</button>
     </div>
     <div class="train-bar-right">
+      <button id="intraPrevStock" type="button">上一只</button>
+      <button id="intraNextStock" type="button">下一只</button>
       <button id="intraOpen" class="primary" type="button">开盘训练</button>
     </div>
   </div>
@@ -762,6 +782,6 @@
 <div id="toast" class="toast hidden"></div>
 
 <script src="/static/chart.js?v=20261218a"></script>
-<script src="/static/app.js?v=20261218d"></script>
+<script src="/static/app.js?v=20261221a"></script>
 </body>
 </html>

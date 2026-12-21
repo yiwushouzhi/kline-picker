@@ -18,6 +18,7 @@ import data
 from train_store import DeferredWriter
 
 FILE = os.path.join(data.app_data_dir(), "intra_sessions.json")
+WATCH_FILE = os.path.join(data.app_data_dir(), "intra_watch.json")
 MAX_SESSIONS = 300
 FORWARD_DAYS = 5        # 开盘后最多取几个交易日的5分钟K线
 STEP_WRITE_GAP = 3.0    # 普通推进最多3秒落盘一次，避免每根K线重写整份文件
@@ -61,6 +62,46 @@ def flush() -> None:
     _writer.flush()
 
 
+# ---------------- 训练专用自选 ----------------
+_watch_lock = threading.Lock()
+
+
+def list_watch() -> list:
+    try:
+        with open(WATCH_FILE, encoding="utf-8") as f:
+            d = json.load(f)
+    except Exception:  # noqa: BLE001
+        return []
+    return d if isinstance(d, list) else []
+
+
+def _save_watch(items: list) -> None:
+    tmp = WATCH_FILE + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(items, f, ensure_ascii=False)
+        os.replace(tmp, WATCH_FILE)
+    except OSError:
+        pass
+
+
+def add_watch(code: str, name: str, date: str) -> list:
+    with _watch_lock:
+        items = [i for i in list_watch() if i.get("code") != code]
+        items.insert(0, {"code": code, "name": name, "date": date,
+                         "added": time.time()})
+        items = items[:200]
+        _save_watch(items)
+        return items
+
+
+def remove_watch(code: str) -> list:
+    with _watch_lock:
+        items = [i for i in list_watch() if i.get("code") != code]
+        _save_watch(items)
+        return items
+
+
 def _bars_of_day(df, day: str) -> list:
     rows = []
     for _, r in df.iterrows():
@@ -88,13 +129,13 @@ def load_bars(code: str, date: str) -> tuple[list, list]:
     except Exception as e:  # noqa: BLE001
         raise RuntimeError(f"5分钟数据不可用：{e}") from e
     if df is None or df.empty:
-        raise RuntimeError("没有5分钟数据")
+        raise RuntimeError("该股暂无5分钟数据，分钟数据导入后即可开盘")
     df = df.copy()
     df["day"] = df["date"].astype(str).str[:10]
     days = sorted(df["day"].unique().tolist())
     if date not in days:
-        raise RuntimeError(f"{date} 没有5分钟数据，可选范围 "
-                           f"{days[0]} 至 {days[-1]}")
+        raise RuntimeError(f"{date} 没有5分钟数据，当前仅有 "
+                           f"{days[0]} 至 {days[-1]}，可先看日K或换日期")
     start = days.index(date)
     picked = days[start:start + FORWARD_DAYS]
     bars = []

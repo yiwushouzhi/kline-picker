@@ -441,8 +441,13 @@ def _save_rules(content: str) -> dict:
 # ===================== 双盲 K 线训练 =====================
 
 _train_cache: dict = {"key": None, "data": None}
-# 5分钟训练可选的交易日（按天缓存，避免每次打开都去拉分钟数据）
-_INTRA_DAYS: dict = {"date": "", "days": []}
+# 五分钟训练选股扫描任务：按当日成交额排序需要逐股日K，放后台跑并回报进度
+_INTRA_SCANS: dict = {}
+_INTRA_SCAN_LOCK = threading.Lock()
+_INTRA_SCAN_SEQ = [0]
+INTRA_SCAN_WORKERS = 10      # 并发取日K，太高容易触发行情接口风控
+INTRA_SCAN_KEEP = 4          # 最多保留几个任务的结果
+INTRA_LIST_LIMIT = 800       # 最多返回给前端的条数（按成交额降序）
 # 写盘走后台合并线程，避免每一次 reveal / trade 都同步序列化整份文件
 _train_writer = DeferredWriter(TRAIN_FILE, _train_cache)
 
@@ -1323,6 +1328,158 @@ def _train_resolve_pool(pool: dict) -> list:
                                     pool.get("exclude") or {})
     return data.fetch_stock_list(int(pool.get("n", 300)))
 
+
+
+def _intra_amount_item(stock: dict, date: str, beg: str, end: str) -> dict:
+    """取一只股票在所选日期的成交额/收盘/涨跌幅，用于排序。停牌或取数失败给空额。"""
+    code, name = stock["code"], stock["name"]
+    item = {"code": code, "name": name, "amount": None,
+            "close": None, "pct": None}
+    try:
+        df = data.fetch_kline(code, beg, end)
+        if df is None or df.empty:
+            return item
+        days = df["date"].astype(str).str[:10]
+        rows = df[days == date]
+        if rows.empty:
+            # 周末/节假日或当天停牌：退回最近一个交易日，并标出实际日期
+            rows = df[days <= date].tail(1)
+            if rows.empty:
+                return item
+            item["day"] = str(rows.iloc[-1]["date"])[:10]
+        r = rows.iloc[-1]
+        amount = r.get("amount")
+        close = r.get("close")
+        pct = r.get("pct")
+        item["amount"] = (float(amount)
+                          if amount is not None and not pd.isna(amount) else None)
+        if item["amount"] is None:
+            # 备用源（腾讯/新浪）不给成交额：用 成交量(手)×100×典型价 估算，
+            # 只用于排序和展示，标注 est 让前端提示为约值
+            vol = r.get("volume")
+            if vol is not None and not pd.isna(vol):
+                typical = (float(r["high"]) + float(r["low"])
+                           + float(r["close"])) / 3
+                item["amount"] = float(vol) * 100 * typical
+                item["est"] = True
+        item["close"] = (round(float(close), 3)
+                         if close is not None and not pd.isna(close) else None)
+        item["pct"] = (round(float(pct), 2)
+                       if pct is not None and not pd.isna(pct) else None)
+    except Exception:  # noqa: BLE001
+        pass
+    return item
+
+
+def _intra_scan_run(job: dict, pool: dict, date: str) -> None:
+    """后台扫描：按股票池逐股取日K，得到所选日期的成交额并排序。"""
+    try:
+        stocks = _train_resolve_pool(pool)
+        if pool.get("mode") != "custom":
+            # 活跃股/全部A股都支持剔除 ST、科创、创业、北证
+            stocks = data.filter_universe(stocks, pool.get("exclude") or {})
+        # 列表源偶尔只给代码：先用全A名单（有本地缓存）补名称，再查名称接口
+        missing = [s["code"] for s in stocks
+                   if not s.get("name") or s["name"] == s["code"]]
+        if missing:
+            names = {}
+            try:
+                for it in data.fetch_all_ashare():
+                    names[it["code"]] = it["name"]
+            except Exception:  # noqa: BLE001
+                pass
+            left = [c for c in missing if not names.get(c)]
+            if left:
+                try:
+                    names.update(data.fetch_names(left))
+                except Exception:  # noqa: BLE001
+                    pass
+            for s in stocks:
+                if names.get(s["code"]):
+                    s["name"] = names[s["code"]]
+    except Exception as e:  # noqa: BLE001
+        job["error"] = f"股票池获取失败：{e}"
+        job["finished"] = True
+        return
+    job["total"] = len(stocks)
+    if not stocks:
+        job["error"] = "股票池为空"
+        job["finished"] = True
+        return
+    ref = datetime.strptime(date, "%Y-%m-%d")
+    beg = (ref - timedelta(days=400)).strftime("%Y%m%d")
+    end = ref.strftime("%Y%m%d")
+    with ThreadPoolExecutor(max_workers=INTRA_SCAN_WORKERS) as ex:
+        futures = [ex.submit(_intra_amount_item, s, date, beg, end)
+                   for s in stocks]
+        for f in as_completed(futures):
+            try:
+                item = f.result()
+            except Exception:  # noqa: BLE001
+                continue
+            job["items"].append(item)
+            job["done"] += 1
+    job["finished"] = True
+
+
+def _intra_name(code: str) -> str:
+    """名称查询：接口失败时退回全A名单缓存，避免界面上只剩代码。"""
+    try:
+        n = data.fetch_names([code]).get(code)
+        if n:
+            return n
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        for it in data.fetch_all_ashare():
+            if it["code"] == code:
+                return it["name"]
+    except Exception:  # noqa: BLE001
+        pass
+    return code
+
+
+def _intra_day_payload(code: str, date: str) -> dict:
+    """截至所选日期的日K预览（不含之后的数据），带均线。"""
+    ref = datetime.strptime(date, "%Y-%m-%d")
+    beg = (ref - timedelta(days=400)).strftime("%Y%m%d")
+    df = data.fetch_kline(code, beg, ref.strftime("%Y%m%d"))
+    if df is None or df.empty:
+        raise RuntimeError("没有日K数据")
+    df = df[df["date"].astype(str).str[:10] <= date].tail(120)
+    name = _intra_name(code)
+    mas = _appearance()["ma_periods"]
+    df = data.add_ma(df, windows=tuple(mas))
+    out = {
+        "mode": "day", "code": code, "name": name,
+        "dates": [str(x)[:10] for x in df["date"]],
+        "anchor_idx": len(df) - 1,
+        "match_date": date,
+        "mas": list(mas),
+        "open": _num_list(df["open"]), "high": _num_list(df["high"]),
+        "low": _num_list(df["low"]), "close": _num_list(df["close"]),
+        "volume": _num_list(df["volume"], 0),
+    }
+    for w in mas:
+        out[f"ma{w}"] = _num_list(df[f"ma{w}"])
+    return out
+
+
+def _intra_min_payload(code: str) -> dict:
+    """五分钟历史K线（只读查看用，不做揭示）。"""
+    df = data.fetch_kline_min(code, 5, extend_hist=True)
+    if df is None or df.empty:
+        raise RuntimeError("没有5分钟数据（分钟数据可后续导入）")
+    df = df.tail(2400)
+    dates = [str(x)[:16] for x in df["date"]]
+    return {
+        "mode": "min5", "code": code,
+        "dates": dates,
+        "anchor_idx": len(df) - 1,
+        "open": _num_list(df["open"]), "high": _num_list(df["high"]),
+        "low": _num_list(df["low"]), "close": _num_list(df["close"]),
+        "volume": _num_list(df["volume"], 0),
+    }
 
 
 def _load_plans_file() -> dict:
@@ -2546,8 +2703,12 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_meta_opts_get()
         if path == "/api/intra/days":
             return self._intra_days()
-        if path == "/api/intra/stocks":
-            return self._intra_stocks(q)
+        if path == "/api/intra/scan":
+            return self._intra_scan_status(q)
+        if path == "/api/intra/kline":
+            return self._intra_kline(q)
+        if path == "/api/intra/watch":
+            return self._intra_watch_list()
         if path == "/api/intra/preview":
             return self._intra_preview(q)
         if path == "/api/intra/sessions":
@@ -2700,6 +2861,10 @@ class Handler(BaseHTTPRequestHandler):
             return self._train_note_save(body)
         if path == "/api/train/delete":
             return self._train_delete(body)
+        if path == "/api/intra/scan":
+            return self._intra_scan_start(body)
+        if path == "/api/intra/watch":
+            return self._intra_watch_save(body)
         if path == "/api/intra/open":
             return self._intra_open(body)
         if path == "/api/intra/step":
@@ -3207,51 +3372,60 @@ class Handler(BaseHTTPRequestHandler):
 
     # ---------------- 五分钟训练（手机端） ----------------
     def _intra_days(self):
-        """5分钟数据可用的交易日列表，用于限制可选日期。"""
-        today = datetime.now().strftime("%Y-%m-%d")
-        if _INTRA_DAYS["date"] == today and _INTRA_DAYS["days"]:
-            return self._json({"days": _INTRA_DAYS["days"],
-                               "from": _INTRA_DAYS["days"][0],
-                               "to": _INTRA_DAYS["days"][-1]})
-        try:
-            df = data.fetch_kline_min("600000", 5, extend_hist=True)
-            days = sorted({str(x)[:10] for x in df["date"]})
-        except Exception as e:  # noqa: BLE001
-            return self._err(502, f"5分钟数据不可用：{e}")
-        _INTRA_DAYS.update({"date": today, "days": days})
-        return self._json({"days": days, "from": days[0], "to": days[-1]})
+        """可选日期范围：不再受5分钟数据限制，分钟数据后续可导入。"""
+        today = datetime.now()
+        return self._json({
+            "days": [],
+            "from": (today - timedelta(days=365 * 5)).strftime("%Y-%m-%d"),
+            "to": today.strftime("%Y-%m-%d"),
+        })
 
-    def _intra_stocks(self, q: dict):
-        """选股列表：默认给成交活跃的一批，也可用自定义代码。"""
+    def _intra_scan_start(self, body: dict):
+        date = str((body or {}).get("date") or "").strip()
         try:
-            n = int((q.get("n") or ["80"])[0])
-        except (TypeError, ValueError):
-            n = 80
-        n = max(10, min(300, n))
-        mode = (q.get("mode") or [""])[0]
-        if mode == "custom":
-            codes = [c.strip() for c in (q.get("codes") or [""])[0].split(",")
-                     if c.strip().isdigit() and len(c.strip()) == 6]
-            names = data.fetch_names(codes) if codes else {}
-            items = [{"code": c, "name": names.get(c, c)} for c in codes]
-        else:
-            try:
-                stocks = data.fetch_stock_list(n)
-            except Exception as e:  # noqa: BLE001
-                return self._err(502, f"股票列表获取失败：{e}")
-            items = [{"code": s["code"], "name": s["name"]} for s in stocks]
-        # 列表源偶尔只给代码，用名称接口补全，避免列表里全是数字
-        missing = [i["code"] for i in items
-                   if not i["name"] or i["name"] == i["code"]]
-        if missing:
-            try:
-                names = data.fetch_names(missing[:200])
-            except Exception:  # noqa: BLE001
-                names = {}
-            for it in items:
-                if names.get(it["code"]):
-                    it["name"] = names[it["code"]]
-        return self._json({"items": items})
+            datetime.strptime(date, "%Y-%m-%d")
+        except ValueError:
+            return self._err(400, "请先选择交易日期")
+        pool = (body or {}).get("pool") or {}
+        key = json.dumps({"date": date, "pool": pool}, sort_keys=True,
+                         ensure_ascii=False)
+        with _INTRA_SCAN_LOCK:
+            # 相同参数的已完成任务直接复用，避免重复取数
+            for job in _INTRA_SCANS.values():
+                if job["key"] == key and job["finished"] and not job["error"]:
+                    return self._json({"job": job["id"], "reused": True})
+            _INTRA_SCAN_SEQ[0] += 1
+            jid = f"S{_INTRA_SCAN_SEQ[0]:04d}"
+            job = {"id": jid, "key": key, "date": date, "done": 0,
+                   "total": 0, "items": [], "error": "", "finished": False,
+                   "started": time.time()}
+            _INTRA_SCANS[jid] = job
+            while len(_INTRA_SCANS) > INTRA_SCAN_KEEP:
+                oldest = sorted(_INTRA_SCANS.values(),
+                                key=lambda x: x["started"])[0]
+                if oldest["finished"]:
+                    _INTRA_SCANS.pop(oldest["id"], None)
+                else:
+                    break
+        threading.Thread(target=_intra_scan_run, args=(job, pool, date),
+                         daemon=True).start()
+        return self._json({"job": jid})
+
+    def _intra_scan_status(self, q: dict):
+        jid = (q.get("job") or [""])[0].strip()
+        with _INTRA_SCAN_LOCK:
+            job = _INTRA_SCANS.get(jid)
+            if job is None:
+                return self._err(404, "任务不存在")
+            items = list(job["items"])
+            done, total = job["done"], job["total"]
+            finished, error = job["finished"], job["error"]
+        items.sort(key=lambda x: (x["amount"] is None,
+                                  -(x["amount"] or 0)))
+        return self._json({"job": jid, "done": done, "total": total,
+                           "finished": finished, "error": error,
+                           "items": items[:INTRA_LIST_LIMIT],
+                           "shown": min(len(items), INTRA_LIST_LIMIT)})
 
     def _intra_preview(self, q: dict):
         """选股预览：截至所选日期的日K，不含之后的数据。"""
@@ -3260,33 +3434,42 @@ class Handler(BaseHTTPRequestHandler):
         if not code or not date:
             return self._err(400, "缺少代码或日期")
         try:
-            ref = datetime.strptime(date, "%Y-%m-%d")
+            return self._json(_intra_day_payload(code, date))
         except ValueError:
             return self._err(400, "日期格式错误")
-        beg = (ref - timedelta(days=400)).strftime("%Y%m%d")
-        try:
-            df = data.fetch_kline(code, beg, ref.strftime("%Y%m%d"))
         except Exception as e:  # noqa: BLE001
             return self._err(502, f"日K获取失败：{e}")
-        if df is None or df.empty:
-            return self._err(404, "没有日K数据")
-        df = df[df["date"].astype(str).str[:10] <= date].tail(120)
-        name = data.fetch_names([code]).get(code, code)
-        mas = _appearance()["ma_periods"]
-        df = data.add_ma(df, windows=tuple(mas))
-        out = {
-            "mode": "day", "code": code, "name": name,
-            "dates": [str(x)[:10] for x in df["date"]],
-            "anchor_idx": len(df) - 1,
-            "match_date": date,
-            "mas": list(mas),
-            "open": _num_list(df["open"]), "high": _num_list(df["high"]),
-            "low": _num_list(df["low"]), "close": _num_list(df["close"]),
-            "volume": _num_list(df["volume"], 0),
-        }
-        for w in mas:
-            out[f"ma{w}"] = _num_list(df[f"ma{w}"])
-        return self._json(out)
+
+    def _intra_kline(self, q: dict):
+        """个股历史K线：日K（截至所选日期）或五分钟（全部已取到的分钟数据）。"""
+        code = (q.get("code") or [""])[0].strip()
+        date = (q.get("date") or [""])[0].strip()
+        mode = (q.get("mode") or ["day"])[0].strip()
+        if not code:
+            return self._err(400, "缺少代码")
+        try:
+            if mode == "min5":
+                out = _intra_min_payload(code)
+                out["name"] = _intra_name(code)
+                out["match_date"] = date
+                return self._json(out)
+            return self._json(_intra_day_payload(code, date))
+        except Exception as e:  # noqa: BLE001
+            return self._err(502, str(e))
+
+    def _intra_watch_list(self):
+        return self._json({"items": web_intra.list_watch()})
+
+    def _intra_watch_save(self, body: dict):
+        body = body or {}
+        code = str(body.get("code") or "").strip()
+        if not code:
+            return self._err(400, "缺少代码")
+        if str(body.get("action") or "add") == "del":
+            return self._json({"items": web_intra.remove_watch(code)})
+        name = str(body.get("name") or code).strip()
+        date = str(body.get("date") or "").strip()
+        return self._json({"items": web_intra.add_watch(code, name, date)})
 
     def _intra_list(self, q: dict):
         try:

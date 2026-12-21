@@ -638,6 +638,14 @@ button.hit,
 }
 .train-hud .up { color: var(--up); }
 .train-hud .down { color: var(--down); }
+/* 五分钟训练：选股列表涨跌幅、过滤框、预览工具条 */
+.up { color: var(--up); }
+.down { color: var(--down); }
+.row .tag.up, .row .tag.down { background: transparent; }
+#intraFilter { margin: 0 0 8px; }
+#intraPreviewInfo { padding: 0 2px 4px; }
+#intraPreviewBar .seg-sm button { padding: 5px 10px; font-size: 12.5px; }
+#intraWatch .link { flex: none; }
 
 .train-stats {
   display: grid;
